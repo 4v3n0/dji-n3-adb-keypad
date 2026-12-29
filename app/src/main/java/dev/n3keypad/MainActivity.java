@@ -1,0 +1,289 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+package dev.n3keypad;
+
+import android.app.Activity;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.graphics.drawable.GradientDrawable;
+import android.hardware.usb.UsbDevice;
+import android.hardware.usb.UsbManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.GestureDetector;
+import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+import java.io.IOException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.regex.Pattern;
+
+/**
+ * N3 Keypad for Android: a gesture pad for DJI Goggles N3 (firmware V01.00.0900) over USB ADB.
+ * Swipe = Up/Down/Left/Right, tap = Select, double tap = Back.
+ * The goggles must already expose a root ADB shell.
+ */
+public final class MainActivity extends Activity {
+    private static final String ACTION_PERMISSION = "dev.n3keypad.USB_PERMISSION";
+    static final int UP = 0, DOWN = 1, LEFT = 2, RIGHT = 3, SELECT = 4, BACK = 5;
+    private static final String[] NAMES = {"Up", "Down", "Left", "Right", "Select", "Back"};
+    // {input node, key code}, same mapping as Keypad V1.
+    private static final int[][] MAP = {{2, 108}, {2, 103}, {2, 106}, {2, 105}, {0, 28}, {0, 158}};
+    private static final String HINT = "Swipe to move\nTap = Select\nDouble tap = Back";
+    private static final int GRAY = 0xFF808080, AMBER = 0xFFFFC107, GREEN = 0xFF2ECC71, RED = 0xFFFF5252;
+
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private UsbManager usb;
+    private AdbKey key;            // worker thread only
+    private volatile AdbUsb adb;   // null when not connected
+    private boolean busy, ready;   // UI thread only
+    private float dp;
+    private TextView pad;
+    private View led;
+    private Button check;
+
+    private final BroadcastReceiver usbEvents = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (ACTION_PERMISSION.equals(intent.getAction())) {
+                if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) connect();
+                else report(RED, "USB permission was denied.", false);
+            } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(intent.getAction())) {
+                worker.execute(MainActivity.this::disconnect);
+                if (!busy) showState(GRAY, "Goggles disconnected", false);
+            }
+        }
+    };
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        usb = (UsbManager) getSystemService(USB_SERVICE);
+        setContentView(buildUi());
+        IntentFilter filter = new IntentFilter(ACTION_PERMISSION);
+        filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(usbEvents, filter, RECEIVER_NOT_EXPORTED);
+        else registerReceiver(usbEvents, filter);
+        connect();
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(intent.getAction())) connect();
+    }
+
+    @Override protected void onDestroy() {
+        unregisterReceiver(usbEvents);
+        worker.execute(this::disconnect);
+        worker.shutdown();
+        super.onDestroy();
+    }
+
+    private View buildUi() {
+        dp = getResources().getDisplayMetrics().density;
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setGravity(Gravity.CENTER_HORIZONTAL);
+        int padding = (int) (16 * dp);
+        root.setPadding(padding, padding, padding, padding);
+
+        // The whole pad is one touch surface.
+        pad = new TextView(this);
+        pad.setText(HINT);
+        pad.setTextSize(20);
+        pad.setGravity(Gravity.CENTER);
+        GradientDrawable frame = new GradientDrawable();
+        frame.setCornerRadius(24 * dp);
+        frame.setStroke((int) (2 * dp), GRAY);
+        pad.setBackground(frame);
+        pad.setAlpha(0.4f);
+        GestureDetector gestures = new GestureDetector(this, new SwipeGestures((int) (48 * dp)));
+        pad.setOnTouchListener((v, e) -> {
+            gestures.onTouchEvent(e);
+            return true;
+        });
+        root.addView(pad, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        led = new View(this);
+        GradientDrawable dot = new GradientDrawable();
+        dot.setShape(GradientDrawable.OVAL);
+        dot.setColor(GRAY);
+        led.setBackground(dot);
+        LinearLayout.LayoutParams ledSize = new LinearLayout.LayoutParams((int) (16 * dp), (int) (16 * dp));
+        ledSize.topMargin = (int) (20 * dp);
+        ledSize.bottomMargin = (int) (16 * dp);
+        root.addView(led, ledSize);
+
+        check = new Button(this);
+        check.setText("Check USB");
+        check.setOnClickListener(v -> connect());
+        root.addView(check, new LinearLayout.LayoutParams((int) (200 * dp), ViewGroup.LayoutParams.WRAP_CONTENT));
+        return root;
+    }
+
+    /** Maps gestures to actions. A single tap waits briefly to rule out a double tap. */
+    private final class SwipeGestures extends GestureDetector.SimpleOnGestureListener {
+        private final int minDistance;
+
+        SwipeGestures(int minDistance) { this.minDistance = minDistance; }
+
+        @Override public boolean onDown(MotionEvent e) { return true; }
+
+        @Override public boolean onSingleTapConfirmed(MotionEvent e) { gesture(SELECT); return true; }
+
+        @Override public boolean onDoubleTap(MotionEvent e) { gesture(BACK); return true; }
+
+        @Override public boolean onFling(MotionEvent start, MotionEvent end, float vx, float vy) {
+            if (start == null) return false;
+            gesture(swipeDirection(end.getX() - start.getX(), end.getY() - start.getY(), minDistance));
+            return true;
+        }
+    }
+
+    /** Dominant axis wins. Returns -1 for movements shorter than minDistance. */
+    static int swipeDirection(float dx, float dy, float minDistance) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) < minDistance) return -1;
+        return Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? RIGHT : LEFT) : (dy > 0 ? DOWN : UP);
+    }
+
+    private void gesture(int action) {
+        if (!ready || action < 0) return;
+        pad.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        press(action);
+    }
+
+    /** Finds the goggles, gets USB permission, opens ADB, and verifies the target. */
+    private void connect() {
+        if (busy) return;
+        busy = true;
+        showState(AMBER, "Checking USB...", false);
+        worker.execute(() -> {
+            try {
+                UsbDevice device = findDevice();
+                if (device == null) throw new IOException("No goggles found. Connect them through the OTG adapter.");
+                if (!usb.hasPermission(device)) {
+                    ui.post(() -> {
+                        busy = false;
+                        showState(AMBER, "Waiting for USB permission", false);
+                        requestPermission(device);
+                    });
+                    return;
+                }
+                disconnect();
+                if (key == null) key = AdbKey.loadOrCreate(getFilesDir());
+                AdbUsb session = AdbUsb.open(usb, device, key, "n3keypad@" + Build.MODEL);
+                try {
+                    verify(session);
+                } catch (IOException | RuntimeException e) {
+                    session.close();
+                    throw e;
+                }
+                adb = session;
+                report(GREEN, "Ready", true);
+            } catch (Exception e) {
+                disconnect();
+                report(RED, message(e), false);
+            }
+        });
+    }
+
+    /** Sends one key press. Gestures made while another press is in flight are ignored. */
+    private void press(int action) {
+        AdbUsb session = adb;
+        if (busy || session == null) return;
+        busy = true;
+        setLed(AMBER, "Sending " + NAMES[action]);
+        pad.setText(NAMES[action]);
+        String dev = "/dev/input/event" + MAP[action][0];
+        int code = MAP[action][1];
+        String command = "sendevent " + dev + " 1 " + code + " 1 && { sendevent " + dev + " 0 0 0; r=$?; "
+            + "sendevent " + dev + " 1 " + code + " 0 && sendevent " + dev + " 0 0 0 && [ $r -eq 0 ]; }; echo __RC=$?";
+        worker.execute(() -> {
+            try {
+                if (!session.shell(command).contains("__RC=0"))
+                    throw new IOException(NAMES[action] + " was not accepted by the goggles.");
+                report(GREEN, NAMES[action] + " sent", true);
+            } catch (Exception e) {
+                disconnect();
+                report(RED, message(e), false);
+            }
+        });
+    }
+
+    /** Same safety checks as Keypad V1: never send input to an unverified target. */
+    private static void verify(AdbUsb s) throws IOException {
+        if (!"e3t_zv300".equals(s.shell("getprop ro.product.device").trim())
+                || !"01.00.09.00".equals(s.shell("getprop dji.prop.external_version").trim()))
+            throw new IOException("Expected DJI Goggles N3 on firmware V01.00.0900.");
+        if (!s.shell("id").trim().startsWith("uid=0"))
+            throw new IOException("A root ADB shell is required. Nothing was sent.");
+        String map = s.shell("cat /proc/bus/input/devices").replace("\r", "");
+        if (!hasInput(map, "gpio_keys", "event0") || !hasInput(map, "ext_key", "event2"))
+            throw new IOException("Input devices do not match the verified mapping. Nothing was sent.");
+    }
+
+    private static boolean hasInput(String map, String name, String node) {
+        Pattern n = Pattern.compile("(?m)^N: Name=\"" + name + "\"[ \\t]*$");
+        Pattern h = Pattern.compile("(?m)^H: Handlers=.*\\b" + node + "\\b");
+        for (String block : map.split("\n\\s*\n"))
+            if (n.matcher(block).find() && h.matcher(block).find()) return true;
+        return false;
+    }
+
+    private UsbDevice findDevice() {
+        for (UsbDevice d : usb.getDeviceList().values())
+            if (AdbUsb.findInterface(d) != null) return d;
+        return null;
+    }
+
+    private void requestPermission(UsbDevice device) {
+        Intent intent = new Intent(ACTION_PERMISSION).setPackage(getPackageName());
+        int flags = Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0;
+        usb.requestPermission(device, PendingIntent.getBroadcast(this, 0, intent, flags));
+    }
+
+    private void disconnect() { // worker thread
+        AdbUsb session = adb;
+        adb = null;
+        if (session != null) session.close();
+    }
+
+    private void report(int color, String status, boolean nowReady) {
+        ui.post(() -> {
+            busy = false;
+            showState(color, status, nowReady);
+            if (color == RED) Toast.makeText(this, status, Toast.LENGTH_LONG).show();
+        });
+    }
+
+    private void showState(int color, String status, boolean nowReady) {
+        ready = nowReady;
+        setLed(color, status);
+        pad.setAlpha(nowReady ? 1f : 0.4f);
+        if (!nowReady) pad.setText(HINT);
+        ((GradientDrawable) pad.getBackground()).setStroke((int) (2 * dp), nowReady ? GREEN : GRAY);
+        check.setEnabled(!busy);
+    }
+
+    private void setLed(int color, String status) {
+        ((GradientDrawable) led.getBackground()).setColor(color);
+        led.setContentDescription("Status: " + status);
+        led.setTooltipText(status);
+    }
+
+    private static String message(Exception e) {
+        return e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+    }
+}
