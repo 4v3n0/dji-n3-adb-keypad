@@ -13,6 +13,7 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.View;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -235,6 +236,11 @@ final class WatchSetup implements CapabilityClient.OnCapabilityChangedListener {
             }
             if (wantsCode) { code.setText(""); code.requestFocus(); }
             else if (wantsAddress) address.requestFocus();
+            else {
+                // Nothing to type: put the keyboard away so the checklist stays visible.
+                InputMethodManager keyboard = (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (keyboard != null) keyboard.hideSoftInputFromWindow(code.getWindowToken(), 0);
+            }
             if (action == null) return;
             switch (next) {
                 case CODE: case PAIR_ADDRESS: action.setText("Pair"); break;

@@ -359,8 +359,13 @@ final class PairingFlow {
         int id = run;
         busy();
         screen.show(Step.DEBUGGING, State.RUNNING, format(debugging) + ": checking device...");
-        env.identify(new Cb<String>(id, Step.DEBUGGING) {
-            @Override void got(String output) {
+        // Not fatal: if the device can't be identified, let the user decide instead of stopping.
+        env.identify(new Callback<String>() {
+            @Override public void fail(String message) {
+                if (id == run) ok("unknown device (" + (message == null ? "no answer" : message) + ")");
+            }
+            @Override public void ok(String output) {
+                if (id != run) return;
                 String[] lines = (output == null ? "" : output).trim().split("\\r?\\n");
                 String model = lines.length > 0 && !lines[0].trim().isEmpty() ? lines[0].trim() : "unknown device";
                 boolean watch = false;

@@ -54,13 +54,9 @@ final class WatchAdb extends AbsAdbConnectionManager {
             OutputStream out = stream.openOutputStream();
             out.write(apk);
             out.flush();
-            ByteArrayOutputStream result = new ByteArrayOutputStream();
-            InputStream in = stream.openInputStream();
-            byte[] buffer = new byte[1024];
-            for (int n; (n = in.read(buffer)) != -1; ) result.write(buffer, 0, n);
-            return result.toString("UTF-8").trim();
+            return readAll(stream);
         } finally {
-            stream.close();
+            try { stream.close(); } catch (Exception ignored) { }
         }
     }
 
@@ -68,14 +64,27 @@ final class WatchAdb extends AbsAdbConnectionManager {
     String shell(String command) throws Exception {
         AdbStream stream = openStream("shell:" + command);
         try {
-            ByteArrayOutputStream result = new ByteArrayOutputStream();
-            InputStream in = stream.openInputStream();
-            byte[] buffer = new byte[1024];
-            for (int n; (n = in.read(buffer)) != -1; ) result.write(buffer, 0, n);
-            return result.toString("UTF-8").trim();
+            return readAll(stream);
         } finally {
-            stream.close();
+            try { stream.close(); } catch (Exception ignored) { }
         }
+    }
+
+    /**
+     * Reads until the watch closes the stream. libadb signals the end by throwing
+     * "Stream closed." instead of returning -1, so that counts as a normal end.
+     */
+    private static String readAll(AdbStream stream) throws Exception {
+        ByteArrayOutputStream result = new ByteArrayOutputStream();
+        InputStream in = stream.openInputStream();
+        byte[] buffer = new byte[1024];
+        try {
+            for (int n; (n = in.read(buffer)) != -1; ) result.write(buffer, 0, n);
+        } catch (java.io.IOException e) {
+            String m = e.getMessage() == null ? "" : e.getMessage().toLowerCase();
+            if (!m.contains("closed")) throw e;
+        }
+        return result.toString("UTF-8").trim();
     }
 
     private static synchronized Certificate loadOrCreateCertificate(File file, AdbKey key) throws Exception {
