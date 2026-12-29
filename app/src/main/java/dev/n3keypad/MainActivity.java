@@ -9,6 +9,8 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.app.AlertDialog;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
@@ -24,8 +26,12 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.Button;
-import android.widget.CheckBox;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 import com.google.android.gms.wearable.MessageClient;
@@ -33,13 +39,15 @@ import com.google.android.gms.wearable.MessageEvent;
 import com.google.android.gms.wearable.Wearable;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.regex.Pattern;
 
 /**
- * N3 Keypad for Android: a gesture pad for DJI Goggles N3 (firmware V01.00.0900) over USB ADB.
- * Swipe = Up/Down/Left/Right, tap = Select, double tap = Back.
+ * N3 Keypad for Android: a gesture pad or on-screen buttons for DJI Goggles N3 (firmware V01.00.0900)
+ * over USB ADB. Gestures: swipe = Up/Down/Left/Right, tap = Select, double tap = Back.
  * The goggles must already expose a root ADB shell. The watch companion sends the same
  * gestures over the Wear OS message API; this activity forwards them to the goggles.
  */
@@ -64,7 +72,9 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
     private TextView pad;
     private View led;
     private Button check;
-    private CheckBox invert;
+    private View buttons;                             // button mode keypad
+    private final List<Button> keys = new ArrayList<>();
+    private boolean buttonMode, invert;               // saved settings
     private SharedPreferences prefs;
     private WatchSetup watch;
 
@@ -85,7 +95,10 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         usb = (UsbManager) getSystemService(USB_SERVICE);
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
+        buttonMode = "buttons".equals(prefs.getString("mode", "gestures"));
+        invert = prefs.getBoolean("invert", false);
         setContentView(buildUi());
+        applyMode();
         watch.start();
         // The background notification needs this on Android 13+; the app works without it.
         if (Build.VERSION.SDK_INT >= 33
@@ -142,7 +155,12 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
             gestures.onTouchEvent(e);
             return true;
         });
-        root.addView(pad, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        // Gesture pad and button keypad share the same space; Settings picks which one shows.
+        FrameLayout control = new FrameLayout(this);
+        control.addView(pad, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        buttons = buildButtons();
+        control.addView(buttons, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(control, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         led = new View(this);
         GradientDrawable dot = new GradientDrawable();
@@ -154,21 +172,19 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
         ledSize.bottomMargin = (int) (16 * dp);
         root.addView(led, ledSize);
 
-        // Bottom bar: watch status (left), Check USB (center), invert toggle (right).
+        // Bottom bar: watch (left), Check USB (center), settings cog (right).
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView watchIcon = new TextView(this);
         watchIcon.setText("Watch");
-        GradientDrawable watchDot = new GradientDrawable();
-        watchDot.setShape(GradientDrawable.OVAL);
-        watchDot.setColor(GRAY);
-        watchDot.setSize((int) (12 * dp), (int) (12 * dp));
-        watchIcon.setCompoundDrawablesRelativeWithIntrinsicBounds(watchDot, null, null, null);
+        Drawable clock = getDrawable(R.drawable.ic_watch).mutate();
+        clock.setTint(GRAY); // WatchSetup turns it green when the watch app is connected
+        watchIcon.setCompoundDrawablesRelativeWithIntrinsicBounds(clock, null, null, null);
         watchIcon.setCompoundDrawablePadding((int) (6 * dp));
         watchIcon.setPadding(0, (int) (12 * dp), 0, (int) (12 * dp));
-        watch = new WatchSetup(this, watchIcon, watchDot);
+        watch = new WatchSetup(this, watchIcon, clock);
         watchIcon.setOnClickListener(v -> watch.onTap());
         bar.addView(watchIcon, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -177,17 +193,123 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
         check.setOnClickListener(v -> connect());
         bar.addView(check, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        invert = new CheckBox(this);
-        invert.setText("Invert Up/Down");
-        invert.setTextSize(13);
-        invert.setChecked(prefs.getBoolean("invert", false));
-        invert.setOnCheckedChangeListener((b, on) -> prefs.edit().putBoolean("invert", on).apply());
-        LinearLayout.LayoutParams right = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        right.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
-        bar.addView(invert, right);
+        // Cog sits at the far right; the spacer keeps Check USB centered.
+        LinearLayout rightSide = new LinearLayout(this);
+        rightSide.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        ImageView cog = new ImageView(this);
+        Drawable gear = getDrawable(R.drawable.ic_settings).mutate();
+        gear.setTint(GRAY);
+        cog.setImageDrawable(gear);
+        int touch = (int) (12 * dp);
+        cog.setPadding(touch, touch, 0, touch);
+        cog.setContentDescription("Settings");
+        cog.setTooltipText("Settings");
+        cog.setOnClickListener(v -> openSettings());
+        rightSide.addView(cog);
+        bar.addView(rightSide, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         root.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return root;
+    }
+
+    /**
+     * Button mode keypad:      Up
+     *                    Left Select Right
+     *                          Down
+     *                          Back
+     */
+    private View buildButtons() {
+        LinearLayout grid = new LinearLayout(this);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        grid.setGravity(Gravity.CENTER);
+        int[][] rows = {{-1, UP, -1}, {LEFT, SELECT, RIGHT}, {-1, DOWN, -1}, {BACK}};
+        for (int[] row : rows) {
+            LinearLayout line = new LinearLayout(this);
+            line.setOrientation(LinearLayout.HORIZONTAL);
+            for (int action : row) {
+                LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(0, (int) (72 * dp), 1f);
+                int m = (int) (4 * dp);
+                cell.setMargins(m, m, m, m);
+                if (action < 0) {
+                    line.addView(new View(this), cell);
+                    continue;
+                }
+                Button key = new Button(this);
+                key.setText(NAMES[action]);
+                key.setTextSize(18);
+                key.setOnClickListener(v -> {
+                    if (!ready) return;
+                    v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                    press(action, null, false);
+                });
+                keys.add(key);
+                line.addView(key, cell);
+            }
+            LinearLayout.LayoutParams full = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (row.length == 1) full.topMargin = (int) (16 * dp); // Back sits apart from the d-pad
+            grid.addView(line, full);
+        }
+        return grid;
+    }
+
+    /** Cog menu: control mode and Up/Down inversion. Changes apply and save immediately. */
+    private void openSettings() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int inset = (int) (20 * dp);
+        box.setPadding(inset, (int) (8 * dp), inset, 0);
+
+        TextView controlLabel = new TextView(this);
+        controlLabel.setText("Goggles control");
+        controlLabel.setTextSize(14);
+        controlLabel.setAlpha(0.7f);
+        box.addView(controlLabel);
+
+        RadioGroup mode = new RadioGroup(this);
+        RadioButton gesturesOption = new RadioButton(this);
+        gesturesOption.setText("Gestures (swipe, tap, double tap)");
+        gesturesOption.setId(View.generateViewId());
+        RadioButton buttonsOption = new RadioButton(this);
+        buttonsOption.setText("Buttons");
+        buttonsOption.setId(View.generateViewId());
+        mode.addView(gesturesOption);
+        mode.addView(buttonsOption);
+        mode.check(buttonMode ? buttonsOption.getId() : gesturesOption.getId());
+        mode.setOnCheckedChangeListener((group, id) -> {
+            buttonMode = id == buttonsOption.getId();
+            prefs.edit().putString("mode", buttonMode ? "buttons" : "gestures").apply();
+            applyMode();
+        });
+        box.addView(mode);
+
+        Switch flip = new Switch(this);
+        flip.setText("Invert swipe Up/Down");
+        flip.setChecked(invert);
+        flip.setPadding(0, (int) (16 * dp), 0, 0);
+        flip.setOnCheckedChangeListener((b, on) -> {
+            invert = on;
+            prefs.edit().putBoolean("invert", on).apply();
+        });
+        box.addView(flip);
+
+        TextView note = new TextView(this);
+        note.setText("Applies to phone and watch swipes. The Up and Down buttons always send what they say.");
+        note.setTextSize(12);
+        note.setAlpha(0.7f);
+        box.addView(note);
+
+        new AlertDialog.Builder(this)
+            .setTitle("Settings")
+            .setView(box)
+            .setPositiveButton("Done", null)
+            .show();
+    }
+
+    /** Shows the gesture pad or the buttons. The watch always uses gestures. */
+    private void applyMode() {
+        pad.setVisibility(buttonMode ? View.GONE : View.VISIBLE);
+        buttons.setVisibility(buttonMode ? View.VISIBLE : View.GONE);
     }
 
     /** Maps gestures to actions. A single tap waits briefly to rule out a double tap. */
@@ -218,7 +340,7 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
     private void gesture(int action) {
         if (!ready || action < 0) return;
         pad.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-        press(action, null);
+        press(action, null, true);
     }
 
     /** A gesture from the watch: {@code data} is one byte, the action index. */
@@ -231,7 +353,7 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
         runOnUiThread(() -> {
             if (!ready) reply(source, "Phone not ready");
             else if (busy) reply(source, "Busy");
-            else press(action, source);
+            else press(action, source, true);
         });
     }
 
@@ -277,10 +399,12 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
         });
     }
 
-    /** Sends one key press. Gestures made while another press is in flight are ignored. */
-    private void press(int gesture, String node) {
-        // Invert swaps Up and Down for both phone and watch gestures.
-        int action = invert.isChecked() && (gesture == UP || gesture == DOWN) ? (gesture == UP ? DOWN : UP) : gesture;
+    /**
+     * Sends one key press. Input made while another press is in flight is ignored.
+     * {@code swipe}: phone or watch gesture, so Invert applies; buttons always send their label.
+     */
+    private void press(int input, String node, boolean swipe) {
+        int action = swipe && invert && (input == UP || input == DOWN) ? (input == UP ? DOWN : UP) : input;
         AdbUsb session = adb;
         if (busy || session == null) return;
         busy = true;
@@ -358,6 +482,10 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
         if (!nowReady) pad.setText(HINT);
         ((GradientDrawable) pad.getBackground()).setStroke((int) (2 * dp), nowReady ? GREEN : GRAY);
         check.setEnabled(!busy);
+        for (Button key : keys) {
+            key.setEnabled(nowReady);
+            key.setAlpha(nowReady ? 1f : 0.4f);
+        }
     }
 
     /** Runs KeypadService only while the goggles are ready, so the watch works in the background. */

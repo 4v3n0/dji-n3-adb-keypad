@@ -4,7 +4,7 @@ package dev.n3keypad;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
-import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.Drawable;
 import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
 import android.os.Handler;
@@ -44,7 +44,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
- * Watch status dot plus the setup checklist. Tapping the dot opens one screen that runs the
+ * Watch status icon (clock, green when connected) plus the setup checklist. Tapping it opens one screen that runs the
  * {@link PairingFlow} steps in order, shows a mark next to each, and only asks for input
  * (pairing code or address) when a step actually needs it.
  */
@@ -59,16 +59,16 @@ final class WatchSetup implements CapabilityClient.OnCapabilityChangedListener {
 
     private final Activity activity;
     private final TextView icon;
-    private final GradientDrawable dot;
+    private final Drawable clock; // watch icon, tinted by connection state
     private final ExecutorService network = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
     private WatchAdb adb; // network thread only
     private AlertDialog dialog;
 
-    WatchSetup(Activity activity, TextView icon, GradientDrawable dot) {
+    WatchSetup(Activity activity, TextView icon, Drawable clock) {
         this.activity = activity;
         this.icon = icon;
-        this.dot = dot;
+        this.clock = clock;
     }
 
     void start() {
@@ -83,7 +83,7 @@ final class WatchSetup implements CapabilityClient.OnCapabilityChangedListener {
         network.shutdown();
     }
 
-    /** Updates the dot: green when a reachable watch has the app. */
+    /** Updates the icon: green when a reachable watch has the app. */
     void refresh() {
         Wearable.getCapabilityClient(activity).getCapability(CAPABILITY, CapabilityClient.FILTER_REACHABLE)
             .addOnSuccessListener(info -> setConnected(!info.getNodes().isEmpty()))
@@ -95,7 +95,8 @@ final class WatchSetup implements CapabilityClient.OnCapabilityChangedListener {
     }
 
     private void setConnected(boolean connected) {
-        dot.setColor(connected ? GREEN : GRAY);
+        clock.setTint(connected ? GREEN : GRAY);
+        icon.invalidate();
         icon.setContentDescription(connected ? "Watch app connected" : "Watch app not connected");
     }
 

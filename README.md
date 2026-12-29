@@ -23,9 +23,12 @@ A single tap is sent after a short pause, because the app waits to make sure it 
 
 The status light is gray when disconnected, amber while working, green when ready, and red on error (the error also appears as a message). Long-press it to see the status text.
 
-## Invert Up/Down
+## Settings (cog icon, bottom right)
 
-The **Invert Up/Down** toggle at the bottom right swaps Up and Down for both phone and watch gestures. The setting is saved.
+- **Goggles control:** **Gestures** (swipe to move, tap = Select, double tap = Back) or **Buttons** (on-screen Up/Down/Left/Right, Select, and Back). The watch always uses gestures.
+- **Invert swipe Up/Down:** swaps Up and Down for phone and watch swipes. The Up and Down buttons always send what they say.
+
+Both settings are saved and apply immediately.
 
 ## Watch companion (Wear OS)
 
@@ -38,7 +41,7 @@ The `wear` module is a watch app with the same gestures. The watch sends each ge
 
 ### Watch setup (tap the Watch label)
 
-The **Watch** label at the bottom left has a status dot: **green** when the watch app is connected, **gray** otherwise. Tap it to open **Watch setup**, a checklist that runs each step in order and marks it ✓ (done), … (working), ✗ (needs you), or – (skipped):
+The **Watch** label at the bottom left has a small clock icon: **green** when the watch app is connected, **gray** otherwise. Tap it to open **Watch setup**, a checklist that runs each step in order and marks it ✓ (done), … (working), ✗ (needs you), or – (skipped):
 
 1. **Watch connected:** the watch is connected through Galaxy Wearable. If the watch app is already connected, steps 2-4 are skipped.
 2. **Wireless debugging address:** the phone finds the watch's IP:port on Wi-Fi and verifies it twice before installing anything:
