@@ -25,7 +25,11 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+import com.google.android.gms.wearable.MessageClient;
+import com.google.android.gms.wearable.MessageEvent;
+import com.google.android.gms.wearable.Wearable;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.regex.Pattern;
@@ -33,9 +37,11 @@ import java.util.regex.Pattern;
 /**
  * N3 Keypad for Android: a gesture pad for DJI Goggles N3 (firmware V01.00.0900) over USB ADB.
  * Swipe = Up/Down/Left/Right, tap = Select, double tap = Back.
- * The goggles must already expose a root ADB shell.
+ * The goggles must already expose a root ADB shell. The watch companion sends the same
+ * gestures over the Wear OS message API; this activity forwards them to the goggles.
  */
-public final class MainActivity extends Activity {
+public final class MainActivity extends Activity implements MessageClient.OnMessageReceivedListener {
+    static final String ACTION_PATH = "/n3/action", STATUS_PATH = "/n3/status";
     private static final String ACTION_PERMISSION = "dev.n3keypad.USB_PERMISSION";
     static final int UP = 0, DOWN = 1, LEFT = 2, RIGHT = 3, SELECT = 4, BACK = 5;
     private static final String[] NAMES = {"Up", "Down", "Left", "Right", "Select", "Back"};
@@ -76,6 +82,7 @@ public final class MainActivity extends Activity {
         filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(usbEvents, filter, RECEIVER_NOT_EXPORTED);
         else registerReceiver(usbEvents, filter);
+        Wearable.getMessageClient(getApplicationContext()).addListener(this);
         connect();
     }
 
@@ -86,6 +93,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         unregisterReceiver(usbEvents);
+        Wearable.getMessageClient(getApplicationContext()).removeListener(this);
         worker.execute(this::disconnect);
         worker.shutdown();
         super.onDestroy();
@@ -161,7 +169,28 @@ public final class MainActivity extends Activity {
     private void gesture(int action) {
         if (!ready || action < 0) return;
         pad.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-        press(action);
+        press(action, null);
+    }
+
+    /** A gesture from the watch: {@code data} is one byte, the action index. */
+    @Override public void onMessageReceived(MessageEvent event) {
+        byte[] data = event.getData();
+        if (!ACTION_PATH.equals(event.getPath()) || data == null || data.length != 1) return;
+        int action = data[0];
+        String watch = event.getSourceNodeId();
+        if (action < 0 || action >= NAMES.length) return;
+        runOnUiThread(() -> {
+            if (!ready) reply(watch, "Phone not ready");
+            else if (busy) reply(watch, "Busy");
+            else press(action, watch);
+        });
+    }
+
+    /** Sends a short status line back to the watch that made the request. */
+    private void reply(String watch, String status) {
+        if (watch != null)
+            Wearable.getMessageClient(getApplicationContext())
+                .sendMessage(watch, STATUS_PATH, status.getBytes(StandardCharsets.UTF_8));
     }
 
     /** Finds the goggles, gets USB permission, opens ADB, and verifies the target. */
@@ -200,7 +229,7 @@ public final class MainActivity extends Activity {
     }
 
     /** Sends one key press. Gestures made while another press is in flight are ignored. */
-    private void press(int action) {
+    private void press(int action, String watch) {
         AdbUsb session = adb;
         if (busy || session == null) return;
         busy = true;
@@ -215,9 +244,11 @@ public final class MainActivity extends Activity {
                 if (!session.shell(command).contains("__RC=0"))
                     throw new IOException(NAMES[action] + " was not accepted by the goggles.");
                 report(GREEN, NAMES[action] + " sent", true);
+                reply(watch, NAMES[action] + " sent");
             } catch (Exception e) {
                 disconnect();
                 report(RED, message(e), false);
+                reply(watch, message(e));
             }
         });
     }

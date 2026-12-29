@@ -4,4 +4,4 @@ dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
 rootProject.name = "N3KeypadAndroid"
-include(":app")
+include(":app", ":wear")
