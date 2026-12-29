@@ -4,7 +4,9 @@ package dev.n3keypad;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.pm.PackageInfo;
 import android.graphics.drawable.Drawable;
+import android.net.Uri;
 import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
 import android.os.Handler;
@@ -21,9 +23,13 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import com.google.android.gms.wearable.CapabilityClient;
 import com.google.android.gms.wearable.CapabilityInfo;
+import com.google.android.gms.wearable.DataItem;
+import com.google.android.gms.wearable.DataMapItem;
 import com.google.android.gms.wearable.Node;
 import com.google.android.gms.wearable.Wearable;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.Inet4Address;
 import java.net.InetAddress;
@@ -43,6 +49,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Watch status icon (clock, green when connected) plus the setup checklist. Tapping it opens one screen that runs the
@@ -63,7 +71,10 @@ final class WatchSetup implements CapabilityClient.OnCapabilityChangedListener {
     private final Drawable clock; // watch icon, tinted by connection state
     private final ExecutorService network = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
+    /** Written by the watch app: {@code version} = its installed versionCode. */
+    private static final String WATCH_INFO_PATH = "/n3/watch";
     private WatchAdb adb; // network thread only
+    private long bundled = -2; // version of wear.apk in assets; -2 = not read yet (network thread)
     private AlertDialog dialog;
 
     WatchSetup(Activity activity, TextView icon, Drawable clock) {
@@ -330,6 +341,27 @@ final class WatchSetup implements CapabilityClient.OnCapabilityChangedListener {
             });
         }
 
+        @Override public void watchAppVersion(PairingFlow.Callback<Long> cb) {
+            Wearable.getDataClient(activity).getDataItems(Uri.parse("wear://*" + WATCH_INFO_PATH))
+                .addOnSuccessListener(items -> {
+                    long newest = -1;
+                    for (DataItem item : items)
+                        newest = Math.max(newest, DataMapItem.fromDataItem(item).getDataMap().getLong("version", -1));
+                    items.release();
+                    cb.ok(newest);
+                })
+                .addOnFailureListener(e -> cb.ok(-1L));
+        }
+
+        @Override public void installedVersion(PairingFlow.Callback<Long> cb) {
+            background(cb, () -> parseVersionCode(
+                requireAdb().shell("dumpsys package " + WATCH_PACKAGE + " | grep -m1 versionCode")));
+        }
+
+        @Override public void bundledVersion(PairingFlow.Callback<Long> cb) {
+            background(cb, WatchSetup.this::readBundledVersion);
+        }
+
         @Override public void install(PairingFlow.Callback<String> cb) {
             background(cb, () -> requireAdb().install(readBundledApk()));
         }
@@ -396,6 +428,25 @@ final class WatchSetup implements CapabilityClient.OnCapabilityChangedListener {
         if (nodes == null || nodes.isEmpty()) return null;
         for (Node n : nodes) if (n.isNearby()) return n.getDisplayName();
         return nodes.get(0).getDisplayName();
+    }
+
+    /** "versionCode=8 minSdk=30 ..." from dumpsys; -1 if the package isn't installed. */
+    static long parseVersionCode(String dumpsys) {
+        Matcher m = Pattern.compile("versionCode=(\\d+)").matcher(dumpsys == null ? "" : dumpsys);
+        return m.find() ? Long.parseLong(m.group(1)) : -1;
+    }
+
+    /** Reads the versionCode of the bundled wear.apk (network thread; cached). */
+    private long readBundledVersion() throws Exception {
+        if (bundled != -2) return bundled;
+        File apk = new File(activity.getCacheDir(), "wear-check.apk");
+        try (FileOutputStream out = new FileOutputStream(apk)) {
+            out.write(readBundledApk());
+        }
+        PackageInfo info = activity.getPackageManager().getPackageArchiveInfo(apk.getPath(), 0);
+        apk.delete();
+        bundled = info != null ? info.getLongVersionCode() : -1;
+        return bundled;
     }
 
     /** The watch APK built alongside this app (copied into assets by app/build.gradle.kts). */

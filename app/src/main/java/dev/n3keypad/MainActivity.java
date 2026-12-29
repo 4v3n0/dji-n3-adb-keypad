@@ -36,6 +36,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 import com.google.android.gms.wearable.MessageClient;
 import com.google.android.gms.wearable.MessageEvent;
+import com.google.android.gms.wearable.PutDataMapRequest;
 import com.google.android.gms.wearable.Wearable;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -53,6 +54,8 @@ import java.util.regex.Pattern;
  */
 public final class MainActivity extends Activity implements MessageClient.OnMessageReceivedListener {
     static final String ACTION_PATH = "/n3/action", STATUS_PATH = "/n3/status";
+    /** Shared with the watch app: {@code mode} = "gestures" or "buttons". */
+    static final String SETTINGS_PATH = "/n3/settings";
     private static final String ACTION_PERMISSION = "dev.n3keypad.USB_PERMISSION";
     static final int UP = 0, DOWN = 1, LEFT = 2, RIGHT = 3, SELECT = 4, BACK = 5;
     private static final String[] NAMES = {"Up", "Down", "Left", "Right", "Select", "Back"};
@@ -99,6 +102,7 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
         invert = prefs.getBoolean("invert", false);
         setContentView(buildUi());
         applyMode();
+        syncModeToWatch();
         watch.start();
         // The background notification needs this on Android 13+; the app works without it.
         if (Build.VERSION.SDK_INT >= 33
@@ -271,7 +275,7 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
         gesturesOption.setText("Gestures (swipe, tap, double tap)");
         gesturesOption.setId(View.generateViewId());
         RadioButton buttonsOption = new RadioButton(this);
-        buttonsOption.setText("Buttons");
+        buttonsOption.setText("Buttons (watch: 4-way pad + center button)");
         buttonsOption.setId(View.generateViewId());
         mode.addView(gesturesOption);
         mode.addView(buttonsOption);
@@ -280,6 +284,7 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
             buttonMode = id == buttonsOption.getId();
             prefs.edit().putString("mode", buttonMode ? "buttons" : "gestures").apply();
             applyMode();
+            syncModeToWatch();
         });
         box.addView(mode);
 
@@ -294,7 +299,8 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
         box.addView(flip);
 
         TextView note = new TextView(this);
-        note.setText("Applies to phone and watch swipes. The Up and Down buttons always send what they say.");
+        note.setText("The watch follows the control setting. Invert applies to phone and watch swipes; "
+            + "Up and Down buttons always send what they say.");
         note.setTextSize(12);
         note.setAlpha(0.7f);
         box.addView(note);
@@ -306,10 +312,20 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
             .show();
     }
 
-    /** Shows the gesture pad or the buttons. The watch always uses gestures. */
+    /** Shows the gesture pad or the buttons. The watch gets the same setting via {@link #syncModeToWatch}. */
     private void applyMode() {
         pad.setVisibility(buttonMode ? View.GONE : View.VISIBLE);
         buttons.setVisibility(buttonMode ? View.VISIBLE : View.GONE);
+    }
+
+    /**
+     * Publishes the control mode as a Wear OS data item. The watch reads it when it opens and
+     * gets a change event if it's already open; it works even if the phone app isn't running later.
+     */
+    private void syncModeToWatch() {
+        PutDataMapRequest settings = PutDataMapRequest.create(SETTINGS_PATH);
+        settings.getDataMap().putString("mode", buttonMode ? "buttons" : "gestures");
+        Wearable.getDataClient(getApplicationContext()).putDataItem(settings.asPutDataRequest().setUrgent());
     }
 
     /** Maps gestures to actions. A single tap waits briefly to rule out a double tap. */
@@ -343,17 +359,21 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
         press(action, null, true);
     }
 
-    /** A gesture from the watch: {@code data} is one byte, the action index. */
+    /**
+     * An action from the watch: {@code data[0]} is the action index; optional {@code data[1]} is 1
+     * when it came from a watch button (Invert only applies to swipes). Older watch builds send one byte.
+     */
     @Override public void onMessageReceived(MessageEvent event) {
         byte[] data = event.getData();
-        if (!ACTION_PATH.equals(event.getPath()) || data == null || data.length != 1) return;
+        if (!ACTION_PATH.equals(event.getPath()) || data == null || data.length < 1 || data.length > 2) return;
         int action = data[0];
+        boolean swipe = data.length == 1 || data[1] != 1;
         String source = event.getSourceNodeId();
         if (action < 0 || action >= NAMES.length) return;
         runOnUiThread(() -> {
             if (!ready) reply(source, "Phone not ready");
             else if (busy) reply(source, "Busy");
-            else press(action, source, true);
+            else press(action, source, swipe);
         });
     }
 

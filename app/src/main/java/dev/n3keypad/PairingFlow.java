@@ -12,9 +12,11 @@ import java.util.List;
  *   1. Watch connected          (Wear OS / Bluetooth)
  *   2. Wireless debugging found (IP:port found or typed, then verified: reachable, and really a watch)
  *   3. Phone paired             (one-time 6-digit code)
- *   4. Watch app installed      (bundled APK; an incompatible old copy is replaced automatically)
+ *   4. Watch app installed      (bundled APK; an older or incompatible copy is uninstalled first)
  *   5. Watch app connected      (opened on the watch and checked in with the phone)
  *
+ * If the watch app is connected and up to date after step 1, steps 2-4 are skipped. If it is older
+ * than the copy bundled in the phone app, setup runs steps 2-4 to replace it.
  * The Wireless debugging address can be changed at any point before setup finishes.
  * Pure Java on purpose: the Android side lives in {@link WatchSetup}, so this logic can be tested.
  */
@@ -51,6 +53,9 @@ final class PairingFlow {
         void identify(Callback<String> cb);  // "model\ncharacteristics\nhas-watch-feature" of the connected device
         void findPairing(Callback<InetSocketAddress> cb);               // null = pairing screen not found
         void pair(InetSocketAddress address, String code, Callback<Boolean> cb);
+        void watchAppVersion(Callback<Long> cb);   // version the watch app reports over Wear OS; -1 = unknown
+        void installedVersion(Callback<Long> cb);  // version installed on the watch, via ADB; -1 = not installed
+        void bundledVersion(Callback<Long> cb);    // version of the watch APK inside this phone app; -1 = unknown
         void install(Callback<String> cb);                              // package manager output
         void uninstall(Callback<String> cb);
         void openAndWait(Callback<Boolean> cb);                         // open on watch, wait for check-in
@@ -120,7 +125,7 @@ final class PairingFlow {
             case WATCH: checkWatch(); break;
             case DEBUGGING: findDebugging(); break;
             case PAIRED: connect(); break;
-            case INSTALLED: install(false); break;
+            case INSTALLED: install(false); break; // re-checks the installed version
             default: verify(); break;
         }
     }
@@ -217,13 +222,32 @@ final class PairingFlow {
                 if (force) { findDebugging(); return; }
                 env.appConnected(new Cb<Boolean>(id, Step.WATCH) {
                     @Override void got(Boolean connected) {
-                        if (Boolean.TRUE.equals(connected)) {
+                        if (Boolean.TRUE.equals(connected)) checkVersion(id);
+                        else findDebugging();
+                    }
+                });
+            }
+        });
+    }
+
+    /** Watch app is connected: skip ahead only if it's at least as new as the bundled copy. */
+    private void checkVersion(int id) {
+        screen.show(Step.INSTALLED, State.RUNNING, "Checking version...");
+        env.watchAppVersion(new Cb<Long>(id, Step.INSTALLED) {
+            @Override void got(Long onWatch) {
+                env.bundledVersion(new Cb<Long>(id, Step.INSTALLED) {
+                    @Override void got(Long bundled) {
+                        long w = onWatch == null ? -1 : onWatch, b = bundled == null ? -1 : bundled;
+                        if (b < 0 || w >= b) {
                             screen.show(Step.DEBUGGING, State.SKIPPED, "Not needed");
                             screen.show(Step.PAIRED, State.SKIPPED, "Not needed");
-                            screen.show(Step.INSTALLED, State.DONE, "Already installed");
+                            screen.show(Step.INSTALLED, State.DONE, "Up to date" + (w >= 0 ? " (v" + w + ")" : ""));
                             screen.show(Step.CONNECTED, State.DONE, "Ready");
                             finish();
                         } else {
+                            // Older copy (builds before v9 don't report a version): replace it.
+                            screen.show(Step.INSTALLED, State.WAITING, (w >= 0 ? "Watch has v" + w : "Watch has an older version")
+                                + ", updating to v" + b);
                             findDebugging();
                         }
                     }
@@ -388,21 +412,48 @@ final class PairingFlow {
         });
     }
 
+    /** Step 4: if the watch has an older copy, uninstall it first; then install the bundled one. */
     private void install(boolean replaced) {
+        if (replaced) { doInstall(true); return; }
         int id = run;
         busy();
-        screen.show(Step.INSTALLED, State.RUNNING, replaced ? "Reinstalling..." : "Installing...");
+        screen.show(Step.INSTALLED, State.RUNNING, "Checking installed version...");
+        env.installedVersion(new Callback<Long>() {
+            @Override public void fail(String message) { ok(-1L); } // can't tell: plain install
+            @Override public void ok(Long installed) {
+                if (id != run) return;
+                env.bundledVersion(new Cb<Long>(id, Step.INSTALLED) {
+                    @Override void got(Long bundled) {
+                        long i = installed == null ? -1 : installed, b = bundled == null ? -1 : bundled;
+                        if (i >= 0 && b >= 0 && i < b) {
+                            screen.show(Step.INSTALLED, State.RUNNING, "Removing older v" + i + "...");
+                            env.uninstall(new Cb<String>(id, Step.INSTALLED) {
+                                @Override void got(String ignored) { doInstall(true); }
+                            });
+                        } else {
+                            doInstall(false);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void doInstall(boolean replaced) {
+        int id = run;
+        busy();
+        screen.show(Step.INSTALLED, State.RUNNING, replaced ? "Installing new version..." : "Installing...");
         env.install(new Cb<String>(id, Step.INSTALLED) {
             @Override void got(String result) {
                 String out = result == null ? "" : result;
                 if (out.contains("Success")) {
-                    screen.show(Step.INSTALLED, State.DONE, replaced ? "Old copy replaced" : "Installed");
+                    screen.show(Step.INSTALLED, State.DONE, replaced ? "Old version replaced" : "Installed");
                     verify();
                 } else if (!replaced && (out.contains("UPDATE_INCOMPATIBLE") || out.contains("VERSION_DOWNGRADE"))) {
                     // Old copy signed with a different key or newer version: remove it and try once more.
                     screen.show(Step.INSTALLED, State.RUNNING, "Removing old copy...");
                     env.uninstall(new Cb<String>(id, Step.INSTALLED) {
-                        @Override void got(String ignored) { install(true); }
+                        @Override void got(String ignored) { doInstall(true); }
                     });
                 } else {
                     stop(Step.INSTALLED, "Install failed", out.isEmpty() ? "No response from the watch." : out);
