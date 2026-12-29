@@ -55,6 +55,24 @@ The **Watch** label at the bottom left has a small clock icon: **green** when th
 
 **Change address** is available from step 2 until setup finishes, including during pairing and install. It stops the current step and opens the address box with the current IP:port to edit; **Check address** verifies the new one and continues. **Retry** continues from the step that failed. When everything is green, **Reinstall** pushes the watch app again (useful after a new build). Turn Wireless debugging off on the watch when you're done. You can still install from a PC: `adb pair`, `adb connect`, then `adb install wear-debug.apk`.
 
+## Signing (for updates)
+
+Android only installs an APK as an update if it's signed with the same key as the installed version. Set this up once per repository:
+
+1. Create a key (keep the passwords; store the `.jks` file somewhere safe and **never commit it**):
+   ```bash
+   keytool -genkeypair -v -keystore n3-release.jks -alias n3 -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=N3 Keypad"
+   base64 -w0 n3-release.jks > n3-release.b64
+   ```
+2. In the repository: **Settings > Secrets and variables > Actions > New repository secret**, add:
+   - `N3_KEYSTORE_BASE64`: contents of `n3-release.b64`
+   - `N3_KEYSTORE_PASSWORD`: keystore password
+   - `N3_KEY_ALIAS`: `n3`
+   - `N3_KEY_PASSWORD`: key password (the same as the keystore password unless you chose a different one)
+3. Delete `n3-release.b64` from the build machine.
+
+Without the secrets, builds still work but use a throwaway key, so each one has to be installed fresh. If you lose the key, users must uninstall once to move to a build signed with a new key.
+
 ## Safety checks
 
 Before enabling the pad, the app confirms the device is `e3t_zv300` on firmware `01.00.09.00`, that the shell is root, and that the input devices match the verified mapping. If anything differs, nothing is sent.
@@ -62,7 +80,7 @@ Before enabling the pad, the app confirms the device is `e3t_zv300` on firmware 
 ## Notes
 
 - The app creates its own ADB key on first run. If the goggles require key approval and don't accept it, the app reports that instead of connecting.
-- CI builds are signed with a temporary debug key. To install a newer build, uninstall the old phone app first. Watch setup replaces the watch app automatically.
+- Updates: with the signing secrets set (see **Signing** below), every CI build is signed with the same key and has a higher version number, so a new APK installs over the old one as an update and keeps your settings. Watch setup then updates the watch app.
 - The goggles connection uses the minimal ADB client in `AdbUsb.java`, with no third-party code.
 - Third-party components, each under its own license: Google Play services `play-services-wearable` (proprietary, phone-watch messaging); [libadb-android](https://github.com/MuntashirAkon/libadb-android) (wireless ADB pairing for the watch install; see its license files); Conscrypt (Apache 2.0); Bouncy Castle (MIT-style).
 
