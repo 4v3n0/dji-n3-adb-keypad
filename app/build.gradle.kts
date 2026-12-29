@@ -7,8 +7,8 @@ android {
         applicationId = "dev.n3keypad"
         minSdk = 30 // wireless ADB pairing needs Android 11+
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.4.0"
+        versionCode = 5
+        versionName = "0.5.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

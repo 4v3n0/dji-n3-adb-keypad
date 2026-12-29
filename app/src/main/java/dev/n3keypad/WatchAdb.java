@@ -13,12 +13,14 @@ import java.io.OutputStream;
 import java.math.BigInteger;
 import java.nio.file.Files;
 import java.security.PrivateKey;
+import java.security.Security;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
 import java.util.Date;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
+import org.conscrypt.Conscrypt;
 
 /**
  * Wireless ADB client for installing the watch app (pairing + TLS via libadb-android).
@@ -27,6 +29,11 @@ import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 final class WatchAdb extends AbsAdbConnectionManager {
     private final PrivateKey privateKey;
     private final Certificate certificate;
+
+    static {
+        // Wireless debugging pairing needs TLS 1.3 keying-material export, which Conscrypt provides.
+        if (Security.getProvider("Conscrypt") == null) Security.insertProviderAt(Conscrypt.newProvider(), 1);
+    }
 
     WatchAdb(File dir, AdbKey key) throws Exception {
         setApi(Build.VERSION.SDK_INT);
@@ -47,6 +54,20 @@ final class WatchAdb extends AbsAdbConnectionManager {
             OutputStream out = stream.openOutputStream();
             out.write(apk);
             out.flush();
+            ByteArrayOutputStream result = new ByteArrayOutputStream();
+            InputStream in = stream.openInputStream();
+            byte[] buffer = new byte[1024];
+            for (int n; (n = in.read(buffer)) != -1; ) result.write(buffer, 0, n);
+            return result.toString("UTF-8").trim();
+        } finally {
+            stream.close();
+        }
+    }
+
+    /** Runs a shell command on the watch and returns its output. */
+    String shell(String command) throws Exception {
+        AdbStream stream = openStream("shell:" + command);
+        try {
             ByteArrayOutputStream result = new ByteArrayOutputStream();
             InputStream in = stream.openInputStream();
             byte[] buffer = new byte[1024];

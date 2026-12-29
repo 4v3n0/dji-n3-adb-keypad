@@ -9,12 +9,18 @@ import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
+import android.view.View;
+import android.widget.Button;
 import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
-import android.widget.Toast;
 import com.google.android.gms.wearable.CapabilityClient;
 import com.google.android.gms.wearable.CapabilityInfo;
+import com.google.android.gms.wearable.Node;
 import com.google.android.gms.wearable.Wearable;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -23,7 +29,10 @@ import java.net.InetSocketAddress;
 import java.net.NetworkInterface;
 import java.net.SocketException;
 import java.util.Collections;
+import java.util.EnumMap;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -31,21 +40,26 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
- * Watch status icon and setup flow:
- * watch connected? -> watch app installed? -> watch Wireless debugging found? -> pair and install.
+ * Watch status dot plus the setup checklist. Tapping the dot opens one screen that runs the
+ * {@link PairingFlow} steps in order, shows a mark next to each, and only asks for input
+ * (pairing code or address) when a step actually needs it.
  */
 final class WatchSetup implements CapabilityClient.OnCapabilityChangedListener {
     /** Advertised by the watch app (wear/src/main/res/values/wear.xml). */
     static final String CAPABILITY = "n3_keypad_watch";
+    /** Watch app: same application ID as the phone app; activity lives in the wear package. */
+    private static final String WATCH_ACTIVITY = "dev.n3keypad/dev.n3keypad.wear.WatchActivity";
+    private static final String WATCH_PACKAGE = "dev.n3keypad";
     private static final String CONNECT_SERVICE = "_adb-tls-connect._tcp", PAIRING_SERVICE = "_adb-tls-pairing._tcp";
-    private static final int GRAY = 0xFF808080, GREEN = 0xFF2ECC71;
+    private static final int GRAY = 0xFF808080, GREEN = 0xFF2ECC71, RED = 0xFFE74C3C, AMBER = 0xFFF39C12;
 
     private final Activity activity;
     private final TextView icon;
     private final GradientDrawable dot;
     private final ExecutorService network = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private boolean busy; // UI thread only
+    private WatchAdb adb; // network thread only
+    private AlertDialog dialog;
 
     WatchSetup(Activity activity, TextView icon, GradientDrawable dot) {
         this.activity = activity;
@@ -60,10 +74,12 @@ final class WatchSetup implements CapabilityClient.OnCapabilityChangedListener {
 
     void stop() {
         Wearable.getCapabilityClient(activity).removeListener(this, CAPABILITY);
-        network.shutdownNow();
+        if (dialog != null) dialog.dismiss();
+        network.execute(this::closeAdb);
+        network.shutdown();
     }
 
-    /** Updates the icon: green when a reachable watch has the app. */
+    /** Updates the dot: green when a reachable watch has the app. */
     void refresh() {
         Wearable.getCapabilityClient(activity).getCapability(CAPABILITY, CapabilityClient.FILTER_REACHABLE)
             .addOnSuccessListener(info -> setConnected(!info.getNodes().isEmpty()))
@@ -79,131 +95,262 @@ final class WatchSetup implements CapabilityClient.OnCapabilityChangedListener {
         icon.setContentDescription(connected ? "Watch app connected" : "Watch app not connected");
     }
 
-    /** Tap on the icon: run the checks in order and offer the next step. */
+    // --- Setup screen -------------------------------------------------------------------
+
+    /** Tap on the watch label: open the checklist and start checking. */
     void onTap() {
-        if (busy) return;
-        busy = true;
-        toast("Checking watch...");
-        Wearable.getNodeClient(activity).getConnectedNodes()
-            .addOnSuccessListener(nodes -> {
-                if (nodes.isEmpty()) {
-                    finish("No watch connected",
-                        "Connect your watch in the Galaxy Wearable app, then tap the watch icon again.");
-                    return;
+        if (dialog != null && dialog.isShowing()) return;
+        new Checklist().open();
+    }
+
+    private final class Checklist implements PairingFlow.Screen {
+        private final float dp = activity.getResources().getDisplayMetrics().density;
+        private final Map<PairingFlow.Step, TextView> marks = new EnumMap<>(PairingFlow.Step.class);
+        private final Map<PairingFlow.Step, TextView> details = new EnumMap<>(PairingFlow.Step.class);
+        private final TextView help = new TextView(activity);
+        private final EditText code = new EditText(activity);
+        private final EditText address = new EditText(activity);
+        private final PairingFlow flow = new PairingFlow(new DeviceEnv(), this);
+        private PairingFlow.Need need = PairingFlow.Need.NONE;
+        private Button action, extra;
+
+        void open() {
+            LinearLayout list = new LinearLayout(activity);
+            list.setOrientation(LinearLayout.VERTICAL);
+            int pad = (int) (20 * dp);
+            list.setPadding(pad, (int) (8 * dp), pad, 0);
+            int number = 1;
+            for (PairingFlow.Step step : PairingFlow.Step.values()) {
+                LinearLayout row = new LinearLayout(activity);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setPadding(0, (int) (6 * dp), 0, (int) (6 * dp));
+                TextView mark = new TextView(activity);
+                mark.setTextSize(18);
+                mark.setMinWidth((int) (28 * dp));
+                LinearLayout text = new LinearLayout(activity);
+                text.setOrientation(LinearLayout.VERTICAL);
+                TextView label = new TextView(activity);
+                label.setText(number++ + ". " + step.label);
+                label.setTextSize(16);
+                TextView detail = new TextView(activity);
+                detail.setTextSize(13);
+                detail.setAlpha(0.7f);
+                text.addView(label);
+                text.addView(detail);
+                row.addView(mark);
+                row.addView(text);
+                list.addView(row);
+                marks.put(step, mark);
+                details.put(step, detail);
+            }
+            help.setTextSize(14);
+            help.setPadding(0, (int) (12 * dp), 0, 0);
+            list.addView(help);
+
+            code.setInputType(InputType.TYPE_CLASS_NUMBER);
+            code.setHint("6-digit code");
+            code.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+                @Override public void onTextChanged(CharSequence s, int a, int b, int c) { }
+                @Override public void afterTextChanged(Editable s) {
+                    // Six digits is all we need; pair right away unless an address is also required.
+                    if (need == PairingFlow.Need.CODE && s.toString().trim().length() == 6) submit();
                 }
-                String watch = nodes.get(0).getDisplayName();
-                Wearable.getCapabilityClient(activity).getCapability(CAPABILITY, CapabilityClient.FILTER_REACHABLE)
-                    .addOnSuccessListener(info -> {
-                        if (!info.getNodes().isEmpty()) {
-                            setConnected(true);
-                            busy = false;
-                            toast(watch + ": watch app connected");
-                        } else {
-                            setConnected(false);
-                            findWirelessDebugging(watch);
-                        }
-                    })
-                    .addOnFailureListener(e -> finish("Watch check failed", message(e)));
-            })
-            .addOnFailureListener(e -> finish("Watch check failed", message(e)));
+            });
+            address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+            address.setHint("IP:port, e.g. 192.168.1.50:37123");
+            list.addView(code);
+            list.addView(address);
+
+            ScrollView scroll = new ScrollView(activity);
+            scroll.addView(list);
+            dialog = new AlertDialog.Builder(activity)
+                .setTitle("Watch setup")
+                .setView(scroll)
+                .setPositiveButton("Retry", null)   // click handlers set below so the dialog stays open
+                .setNeutralButton("Reinstall", null)
+                .setNegativeButton("Close", null)
+                .create();
+            dialog.setOnShowListener(d -> {
+                action = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+                extra = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
+                action.setOnClickListener(v -> submit());
+                extra.setOnClickListener(v -> flow.start(true));
+                ask(PairingFlow.Need.NONE, "");
+                flow.start(false);
+            });
+            dialog.setOnDismissListener(d -> {
+                flow.cancel();
+                refresh();
+            });
+            dialog.show();
+        }
+
+        private void submit() {
+            switch (need) {
+                case CODE: flow.pairWith(text(code), null); break;
+                case PAIR_ADDRESS: flow.pairWith(text(code), text(address)); break;
+                case ADDRESS:
+                    if (text(address).isEmpty()) flow.retry();
+                    else flow.useAddress(text(address));
+                    break;
+                case DONE: dialog.dismiss(); break;
+                default: flow.retry(); break;
+            }
+        }
+
+        @Override public void show(PairingFlow.Step step, PairingFlow.State state, String detail) {
+            TextView mark = marks.get(step);
+            switch (state) {
+                case DONE: mark.setText("\u2713"); mark.setTextColor(GREEN); break;
+                case FAILED: mark.setText("\u2717"); mark.setTextColor(RED); break;
+                case RUNNING: mark.setText("\u2026"); mark.setTextColor(AMBER); break;
+                case SKIPPED: mark.setText("\u2013"); mark.setTextColor(GRAY); break;
+                default: mark.setText("\u25CB"); mark.setTextColor(GRAY); break;
+            }
+            details.get(step).setText(detail);
+            if (step == PairingFlow.Step.CONNECTED && state == PairingFlow.State.DONE) setConnected(true);
+        }
+
+        @Override public void ask(PairingFlow.Need next, String text) {
+            need = next;
+            help.setText(text);
+            help.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
+            boolean wantsCode = next == PairingFlow.Need.CODE || next == PairingFlow.Need.PAIR_ADDRESS;
+            boolean wantsAddress = next == PairingFlow.Need.ADDRESS || next == PairingFlow.Need.PAIR_ADDRESS;
+            code.setVisibility(wantsCode ? View.VISIBLE : View.GONE);
+            address.setVisibility(wantsAddress ? View.VISIBLE : View.GONE);
+            if (wantsCode) { code.setText(""); code.requestFocus(); }
+            else if (wantsAddress) address.requestFocus();
+            if (!wantsAddress) address.setText("");
+            if (action == null) return;
+            switch (next) {
+                case CODE: case PAIR_ADDRESS: action.setText("Pair"); break;
+                case ADDRESS: action.setText("Retry / Use address"); break;
+                case DONE: action.setText("Done"); break;
+                default: action.setText("Retry"); break;
+            }
+            action.setVisibility(next == PairingFlow.Need.NONE ? View.GONE : View.VISIBLE);
+            extra.setVisibility(next == PairingFlow.Need.DONE ? View.VISIBLE : View.GONE);
+        }
+
+        private String text(EditText field) {
+            return field.getText() == null ? "" : field.getText().toString().trim();
+        }
     }
 
-    private void findWirelessDebugging(String watch) {
-        toast("Watch app not found. Looking for the watch's Wireless debugging...");
-        discover(CONNECT_SERVICE, 6000, address -> {
-            busy = false;
-            if (address == null) showSetupHelp(watch);
-            else offerInstall(watch, address);
-        });
-    }
+    // --- Device actions (results are posted back to the UI thread) ----------------------
 
-    private void showSetupHelp(String watch) {
-        new AlertDialog.Builder(activity)
-            .setTitle("Set up the watch")
-            .setMessage("The watch app isn't installed on " + watch + ", and this phone couldn't find the "
-                + "watch's Wireless debugging.\n\nOn the watch:\n"
-                + "1. Settings > About watch > Software information: tap Software version 5 times.\n"
-                + "2. Settings > Developer options: turn on ADB debugging and Wireless debugging.\n"
-                + "3. Connect the watch to the same Wi-Fi network as this phone.\n\n"
-                + "Then tap Check again.")
-            .setPositiveButton("Check again", (d, w) -> onTap())
-            .setNegativeButton("Close", null)
-            .show();
-    }
+    private final class DeviceEnv implements PairingFlow.Env {
+        @Override public void watchName(PairingFlow.Callback<String> cb) {
+            Wearable.getNodeClient(activity).getConnectedNodes()
+                .addOnSuccessListener(nodes -> cb.ok(pickWatch(nodes)))
+                .addOnFailureListener(e -> cb.fail("Couldn't reach Wear OS: " + message(e)));
+        }
 
-    private void offerInstall(String watch, InetSocketAddress connect) {
-        new AlertDialog.Builder(activity)
-            .setTitle("Install watch app")
-            .setMessage("Wireless debugging found at " + connect.getHostString() + ".\n\n"
-                + "Install the N3 Keypad watch app on " + watch + "?")
-            .setPositiveButton("Install", (d, w) -> install(connect, null, null))
-            .setNegativeButton("Cancel", null)
-            .show();
-    }
+        @Override public void appConnected(PairingFlow.Callback<Boolean> cb) {
+            Wearable.getCapabilityClient(activity).getCapability(CAPABILITY, CapabilityClient.FILTER_REACHABLE)
+                .addOnSuccessListener(info -> cb.ok(!info.getNodes().isEmpty()))
+                .addOnFailureListener(e -> cb.ok(false));
+        }
 
-    private void askPairingCode(InetSocketAddress connect) {
-        EditText code = new EditText(activity);
-        code.setInputType(InputType.TYPE_CLASS_NUMBER);
-        code.setHint("6-digit code");
-        new AlertDialog.Builder(activity)
-            .setTitle("Pair with the watch")
-            .setMessage("This phone needs permission to install on the watch.\n\nOn the watch: Developer options > "
-                + "Wireless debugging > Pair new device. Keep that screen open and enter the code shown.")
-            .setView(code)
-            .setPositiveButton("Pair", (d, w) -> {
-                String pin = code.getText().toString().trim();
-                toast("Looking for the pairing screen...");
-                discover(PAIRING_SERVICE, 10000, pairing -> {
-                    if (pairing == null)
-                        show("Pairing screen not found",
-                            "Keep Pair new device open on the watch, then tap Install again.");
-                    else install(connect, pairing, pin);
-                });
-            })
-            .setNegativeButton("Cancel", null)
-            .show();
-    }
+        @Override public void findDebugging(PairingFlow.Callback<InetSocketAddress> cb) {
+            discover(CONNECT_SERVICE, 8000, cb::ok);
+        }
 
-    /** Connects (pairing first if a code is given), streams the bundled APK, and reports the result. */
-    private void install(InetSocketAddress connect, InetSocketAddress pairing, String pin) {
-        toast(pairing == null ? "Connecting to the watch..." : "Pairing with the watch...");
-        network.execute(() -> {
-            WatchAdb adb = null;
-            try {
+        @Override public void findPairing(PairingFlow.Callback<InetSocketAddress> cb) {
+            discover(PAIRING_SERVICE, 10000, cb::ok);
+        }
+
+        @Override public void connect(InetSocketAddress address, PairingFlow.Callback<Boolean> cb) {
+            background(cb, () -> {
+                closeAdb(); // fresh connection each time; ports change when debugging is toggled
                 adb = new WatchAdb(activity.getFilesDir(), AdbKey.loadOrCreate(activity.getFilesDir()));
-                if (pairing != null && !adb.pair(pairing.getHostString(), pairing.getPort(), pin))
-                    throw new Exception("Pairing failed. Check the code and try again.");
-                boolean connected;
                 try {
-                    connected = adb.connect(connect.getHostString(), connect.getPort());
-                } catch (Exception e) {
-                    connected = false;
+                    return adb.connect(address.getHostString(), address.getPort());
+                } catch (Exception notPaired) {
+                    return false;
                 }
-                if (!connected) {
-                    if (pairing == null) { ui.post(() -> askPairingCode(connect)); return; }
-                    throw new Exception("Paired, but could not connect. Check that Wireless debugging is still on.");
+            });
+        }
+
+        @Override public void pair(InetSocketAddress address, String code, PairingFlow.Callback<Boolean> cb) {
+            background(cb, () -> {
+                WatchAdb pairer = new WatchAdb(activity.getFilesDir(), AdbKey.loadOrCreate(activity.getFilesDir()));
+                try {
+                    return pairer.pair(address.getHostString(), address.getPort(), code);
+                } catch (Exception wrongCode) {
+                    return false;
                 }
-                ui.post(() -> toast("Installing watch app..."));
-                String result = adb.install(readBundledApk());
-                if (result.contains("Success")) {
-                    ui.post(() -> {
-                        refresh();
-                        show("Watch app installed",
-                            "Open N3 Keypad on the watch. You can turn off Wireless debugging on the watch now.");
-                    });
-                } else {
-                    String hint = result.contains("UPDATE_INCOMPATIBLE")
-                        ? "\n\nUninstall the old N3 Keypad from the watch, then try again." : "";
-                    ui.post(() -> show("Install failed", result + hint));
+            });
+        }
+
+        @Override public void install(PairingFlow.Callback<String> cb) {
+            background(cb, () -> requireAdb().install(readBundledApk()));
+        }
+
+        @Override public void uninstall(PairingFlow.Callback<String> cb) {
+            background(cb, () -> requireAdb().shell("pm uninstall " + WATCH_PACKAGE));
+        }
+
+        @Override public void openAndWait(PairingFlow.Callback<Boolean> cb) {
+            background(new PairingFlow.Callback<String>() {
+                @Override public void ok(String ignored) { waitForApp(cb, System.currentTimeMillis() + 20000); }
+                @Override public void fail(String message) { waitForApp(cb, System.currentTimeMillis() + 20000); }
+            }, () -> {
+                if (adb != null) return adb.shell("am start -n " + WATCH_ACTIVITY);
+                return "";
+            });
+        }
+
+        @Override public void close() {
+            if (!network.isShutdown()) network.execute(WatchSetup.this::closeAdb);
+        }
+
+        /** Polls until the watch app advertises itself to the phone, or the deadline passes. */
+        private void waitForApp(PairingFlow.Callback<Boolean> cb, long deadline) {
+            appConnected(new PairingFlow.Callback<Boolean>() {
+                @Override public void ok(Boolean connected) {
+                    if (Boolean.TRUE.equals(connected)) cb.ok(true);
+                    else if (System.currentTimeMillis() > deadline) cb.ok(false);
+                    else ui.postDelayed(() -> waitForApp(cb, deadline), 1500);
                 }
+                @Override public void fail(String message) { cb.ok(false); }
+            });
+        }
+    }
+
+    private interface Work<T> { T run() throws Exception; }
+
+    private <T> void background(PairingFlow.Callback<T> cb, Work<T> work) {
+        if (network.isShutdown()) return;
+        network.execute(() -> {
+            try {
+                T result = work.run();
+                ui.post(() -> cb.ok(result));
             } catch (Exception e) {
-                ui.post(() -> show("Install failed", message(e)));
-            } finally {
-                if (adb != null) {
-                    try { adb.disconnect(); } catch (Exception ignored) { }
-                }
+                String text = message(e);
+                ui.post(() -> cb.fail(text));
             }
         });
+    }
+
+    private WatchAdb requireAdb() throws Exception {
+        if (adb == null) throw new Exception("Lost the connection to the watch. Tap Retry.");
+        return adb;
+    }
+
+    private void closeAdb() {
+        if (adb == null) return;
+        try { adb.disconnect(); } catch (Exception ignored) { }
+        adb = null;
+    }
+
+    /** Prefers a watch that is directly connected (nearby) over one reached through the cloud. */
+    private static String pickWatch(List<Node> nodes) {
+        if (nodes == null || nodes.isEmpty()) return null;
+        for (Node n : nodes) if (n.isNearby()) return n.getDisplayName();
+        return nodes.get(0).getDisplayName();
     }
 
     /** The watch APK built alongside this app (copied into assets by app/build.gradle.kts). */
@@ -256,19 +403,6 @@ final class WatchSetup implements CapabilityClient.OnCapabilityChangedListener {
             // Best effort: an unfiltered list only risks offering this phone's own service.
         }
         return addresses;
-    }
-
-    private void finish(String title, String text) {
-        busy = false;
-        show(title, text);
-    }
-
-    private void show(String title, String text) {
-        new AlertDialog.Builder(activity).setTitle(title).setMessage(text).setPositiveButton("OK", null).show();
-    }
-
-    private void toast(String text) {
-        Toast.makeText(activity, text, Toast.LENGTH_SHORT).show();
     }
 
     private static String message(Exception e) {
