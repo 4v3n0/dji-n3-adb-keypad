@@ -2,24 +2,26 @@
 package dev.n3keypad;
 
 import java.net.InetSocketAddress;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Watch setup as a fixed checklist. Each step runs only after the previous one passes;
  * a failed step stops the flow and "Retry" resumes from that step.
  *
- *   1. Watch connected        (Wear OS / Bluetooth)
- *   2. Wireless debugging     (found on the watch over Wi-Fi)
- *   3. Phone paired           (one-time 6-digit code)
- *   4. Watch app installed    (bundled APK; an incompatible old copy is replaced automatically)
- *   5. Watch app connected    (opened on the watch and checked in with the phone)
+ *   1. Watch connected          (Wear OS / Bluetooth)
+ *   2. Wireless debugging found (IP:port found or typed, then verified: reachable, and really a watch)
+ *   3. Phone paired             (one-time 6-digit code)
+ *   4. Watch app installed      (bundled APK; an incompatible old copy is replaced automatically)
+ *   5. Watch app connected      (opened on the watch and checked in with the phone)
  *
- * If the watch app is already connected after step 1, steps 2-4 are skipped.
+ * The Wireless debugging address can be changed at any point before setup finishes.
  * Pure Java on purpose: the Android side lives in {@link WatchSetup}, so this logic can be tested.
  */
 final class PairingFlow {
     enum Step {
         WATCH("Watch connected"),
-        DEBUGGING("Wireless debugging found"),
+        DEBUGGING("Wireless debugging address"),
         PAIRED("Phone paired with watch"),
         INSTALLED("Watch app installed"),
         CONNECTED("Watch app connected");
@@ -30,52 +32,65 @@ final class PairingFlow {
 
     enum State { WAITING, RUNNING, DONE, FAILED, SKIPPED }
 
-    /** What the setup screen should ask the user for next. */
-    /** CODE: pairing code. ADDRESS: Wireless debugging IP:port. PAIR_ADDRESS: code plus pairing IP:port. */
-    enum Need { NONE, RETRY, CODE, ADDRESS, PAIR_ADDRESS, DONE }
+    /**
+     * What the setup screen should ask for next. ADDRESS: Wireless debugging IP:port.
+     * CODE: pairing code. PAIR_ADDRESS: code plus the pairing screen's IP:port.
+     * CONFIRM: the address answered but doesn't look like a watch; install anyway or change it.
+     */
+    enum Need { NONE, RETRY, ADDRESS, CODE, PAIR_ADDRESS, CONFIRM, DONE }
 
     interface Callback<T> { void ok(T value); void fail(String message); }
 
     /** Device actions. Implementations must call back on the same thread the flow runs on. */
     interface Env {
-        void watchName(Callback<String> cb);                       // null = no watch connected
-        void appConnected(Callback<Boolean> cb);                   // watch app reachable right now
-        void findDebugging(Callback<InetSocketAddress> cb);        // null = not found
-        void connect(InetSocketAddress address, Callback<Boolean> cb); // false = not paired yet
-        void findPairing(Callback<InetSocketAddress> cb);          // null = pairing screen not found
+        void watchName(Callback<String> cb);                            // null = no watch connected
+        void appConnected(Callback<Boolean> cb);                        // watch app reachable right now
+        void findDebugging(Callback<List<InetSocketAddress>> cb);       // every Wireless debugging service found
+        void reachable(InetSocketAddress address, Callback<Boolean> cb); // TCP port answers
+        void connect(InetSocketAddress address, Callback<Boolean> cb);  // false = not paired yet
+        void identify(Callback<String> cb);  // "model\ncharacteristics\nhas-watch-feature" of the connected device
+        void findPairing(Callback<InetSocketAddress> cb);               // null = pairing screen not found
         void pair(InetSocketAddress address, String code, Callback<Boolean> cb);
-        void install(Callback<String> cb);                         // package manager output
+        void install(Callback<String> cb);                              // package manager output
         void uninstall(Callback<String> cb);
-        void openAndWait(Callback<Boolean> cb);                    // open on watch, wait for check-in
-        void close();                                              // drop the ADB connection
+        void openAndWait(Callback<Boolean> cb);                         // open on watch, wait for check-in
+        String lastAddress();                                           // last verified IP:port, or ""
+        void remember(String address);
+        void close();                                                   // drop the ADB connection
     }
 
     interface Screen {
         void show(Step step, State state, String detail);
-        void ask(Need need, String help);
+        /** {@code address} pre-fills the address box; {@code canChange} shows "Change address". */
+        void ask(Need need, String help, String address, boolean canChange);
     }
 
+    static final String WHERE_TO_LOOK =
+        "On the watch: Settings > Developer options > Wireless debugging. "
+        + "The IP address and port are shown at the top. The port changes every time Wireless debugging "
+        + "is turned off and on.";
     static final String DEBUGGING_HELP =
         "On the watch (one time):\n"
         + "1. Settings > About watch > Software information: tap Software version 5 times.\n"
         + "2. Settings > Developer options: turn on ADB debugging and Wireless debugging.\n"
         + "3. Turn on the watch's Wi-Fi and join the same network as this phone.\n\n"
-        + "Then tap Retry. If it still isn't found, type the IP address and port shown under "
-        + "Wireless debugging on the watch.";
+        + "Then tap Retry, or type the IP:port shown under Wireless debugging.";
     static final String CODE_HELP =
         "One-time pairing. On the watch: Developer options > Wireless debugging > Pair new device.\n"
         + "Keep that screen open and type the 6-digit code here.";
     static final String PAIR_ADDRESS_HELP =
         "Couldn't find the watch's pairing screen automatically. Type the code and the IP address "
-        + "and port shown on the watch's Pair new device screen.";
+        + "and port shown on the watch's Pair new device screen (not the main Wireless debugging port).";
 
     private final Env env;
     private final Screen screen;
-    private int run;            // bumps on cancel so late callbacks are ignored
+    private int run;            // bumps on every new action so late callbacks are ignored
     private Step failed;        // where Retry resumes
     private InetSocketAddress debugging, pairingAddress;
+    private List<InetSocketAddress> candidates = new ArrayList<>();
     private boolean force;      // reinstall even if the app is already connected
     private boolean manualPair; // pairing screen wasn't discovered; user types its address
+    private boolean finished;
 
     PairingFlow(Env env, Screen screen) {
         this.env = env;
@@ -86,9 +101,12 @@ final class PairingFlow {
     void start(boolean reinstall) {
         run++;
         force = reinstall;
+        finished = false;
+        failed = null;
         debugging = null;
         pairingAddress = null;
         manualPair = false;
+        candidates = new ArrayList<>();
         for (Step s : Step.values()) screen.show(s, State.WAITING, "");
         checkWatch();
     }
@@ -107,24 +125,42 @@ final class PairingFlow {
         }
     }
 
-    /** User typed the watch's Wireless debugging address (shown under Wireless debugging). */
+    /** "Change address": stops whatever is running and lets the user edit the IP:port. */
+    void changeAddress() {
+        run++;
+        env.close();
+        for (Step s : Step.values()) if (s.ordinal() > Step.DEBUGGING.ordinal()) screen.show(s, State.WAITING, "");
+        screen.show(Step.DEBUGGING, State.RUNNING, "Edit the address below");
+        failed = Step.DEBUGGING;
+        screen.ask(Need.ADDRESS, WHERE_TO_LOOK, prefill(), false);
+    }
+
+    /** The user confirmed or typed the Wireless debugging IP:port. Empty text searches again. */
     void useAddress(String text) {
+        if (text == null || text.trim().isEmpty()) { run++; findDebugging(); return; }
         InetSocketAddress address = parseAddress(text);
         if (address == null) {
-            screen.ask(Need.ADDRESS, "Type it as IP:port, for example 192.168.1.50:37123.\n\n" + DEBUGGING_HELP);
+            screen.ask(Need.ADDRESS, "Type it as IP:port, for example 192.168.1.50:37123.\n\n" + WHERE_TO_LOOK,
+                text.trim(), false);
             return;
         }
         run++;
-        debugging = address;
-        screen.show(Step.DEBUGGING, State.DONE, "Using " + text.trim());
-        connect();
+        checkAddress(address);
     }
 
-    /** User typed the pairing code, and optionally the pairing screen's IP:port. */
+    /** CONFIRM: the device answered but didn't report being a watch; the user chose to continue. */
+    void installAnyway() {
+        run++;
+        screen.show(Step.DEBUGGING, State.DONE, format(debugging) + " (not confirmed as a watch)");
+        install(false);
+    }
+
+    /** The user typed the pairing code, and optionally the pairing screen's IP:port. */
     void pairWith(String code, String addressText) {
         String pin = code == null ? "" : code.trim();
         if (!pin.matches("\\d{6}")) {
-            screen.ask(manualPair ? Need.PAIR_ADDRESS : Need.CODE, "The code is 6 digits.\n\n" + CODE_HELP);
+            screen.ask(manualPair ? Need.PAIR_ADDRESS : Need.CODE, "The code is 6 digits.\n\n" + CODE_HELP,
+                addressText, true);
             return;
         }
         run++;
@@ -132,12 +168,13 @@ final class PairingFlow {
         if (addressText != null && !addressText.trim().isEmpty()) {
             InetSocketAddress typed = parseAddress(addressText);
             if (typed == null) {
-                screen.ask(Need.PAIR_ADDRESS, "Type the pairing address as IP:port.\n\n" + PAIR_ADDRESS_HELP);
+                screen.ask(Need.PAIR_ADDRESS, "Type the pairing address as IP:port.\n\n" + PAIR_ADDRESS_HELP,
+                    addressText, true);
                 return;
             }
             pairingAddress = typed;
         }
-        screen.ask(Need.NONE, "");
+        busy();
         if (pairingAddress != null) { doPair(id, pin); return; }
         screen.show(Step.PAIRED, State.RUNNING, "Looking for the Pair new device screen...");
         env.findPairing(new Cb<InetSocketAddress>(id, Step.PAIRED) {
@@ -147,7 +184,7 @@ final class PairingFlow {
                     failed = Step.PAIRED;
                     pairingAddress = null;
                     manualPair = true;
-                    screen.ask(Need.PAIR_ADDRESS, PAIR_ADDRESS_HELP);
+                    screen.ask(Need.PAIR_ADDRESS, PAIR_ADDRESS_HELP, host(debugging) + ":", true);
                     return;
                 }
                 pairingAddress = address;
@@ -161,11 +198,13 @@ final class PairingFlow {
         env.close();
     }
 
+    boolean isFinished() { return finished; }
+
     // --- Steps --------------------------------------------------------------------------
 
     private void checkWatch() {
         int id = run;
-        screen.ask(Need.NONE, "");
+        busy();
         screen.show(Step.WATCH, State.RUNNING, "Checking...");
         env.watchName(new Cb<String>(id, Step.WATCH) {
             @Override void got(String name) {
@@ -195,18 +234,50 @@ final class PairingFlow {
 
     private void findDebugging() {
         int id = run;
-        screen.ask(Need.NONE, "");
+        debugging = null;
+        busy();
         screen.show(Step.DEBUGGING, State.RUNNING, "Searching Wi-Fi...");
-        env.findDebugging(new Cb<InetSocketAddress>(id, Step.DEBUGGING) {
-            @Override void got(InetSocketAddress address) {
-                if (address == null) {
+        env.findDebugging(new Cb<List<InetSocketAddress>>(id, Step.DEBUGGING) {
+            @Override void got(List<InetSocketAddress> found) {
+                candidates = found == null ? new ArrayList<>() : new ArrayList<>(found);
+                if (candidates.isEmpty()) {
                     screen.show(Step.DEBUGGING, State.FAILED, "Not found on this Wi-Fi");
                     failed = Step.DEBUGGING;
-                    screen.ask(Need.ADDRESS, DEBUGGING_HELP);
+                    screen.ask(Need.ADDRESS, DEBUGGING_HELP, env.lastAddress(), false);
                     return;
                 }
-                debugging = address;
-                screen.show(Step.DEBUGGING, State.DONE, address.getHostString() + ":" + address.getPort());
+                if (candidates.size() == 1) { checkAddress(candidates.get(0)); return; }
+                // Several devices have Wireless debugging on. Prefer the IP that worked last time.
+                String lastHost = host(parseAddress(env.lastAddress()));
+                for (InetSocketAddress c : candidates)
+                    if (host(c).equals(lastHost)) { checkAddress(c); return; }
+                StringBuilder list = new StringBuilder();
+                for (InetSocketAddress c : candidates) list.append("\n  ").append(format(c));
+                screen.show(Step.DEBUGGING, State.RUNNING, candidates.size() + " devices found");
+                failed = Step.DEBUGGING;
+                screen.ask(Need.ADDRESS, "More than one device has Wireless debugging on:" + list
+                    + "\n\nCheck which one is the watch and confirm or edit it below.\n" + WHERE_TO_LOOK,
+                    format(candidates.get(0)), false);
+            }
+        });
+    }
+
+    /** Verify 1 of 2: the port answers. Verify 2 of 2 (it's a watch) happens once connected. */
+    private void checkAddress(InetSocketAddress address) {
+        int id = run;
+        debugging = address;
+        busy();
+        screen.show(Step.DEBUGGING, State.RUNNING, "Checking " + format(address) + "...");
+        env.reachable(address, new Cb<Boolean>(id, Step.DEBUGGING) {
+            @Override void got(Boolean ok) {
+                if (!Boolean.TRUE.equals(ok)) {
+                    screen.show(Step.DEBUGGING, State.FAILED, "No answer at " + format(address));
+                    failed = Step.DEBUGGING;
+                    screen.ask(Need.ADDRESS, "Nothing answered at " + format(address)
+                        + ". Compare it with the watch and fix it below.\n" + WHERE_TO_LOOK, format(address), false);
+                    return;
+                }
+                screen.show(Step.DEBUGGING, State.DONE, format(address) + " (answering)");
                 connect();
             }
         });
@@ -215,18 +286,18 @@ final class PairingFlow {
     private void connect() {
         if (debugging == null) { findDebugging(); return; }
         int id = run;
-        screen.ask(Need.NONE, "");
+        busy();
         screen.show(Step.PAIRED, State.RUNNING, "Connecting...");
         env.connect(debugging, new Cb<Boolean>(id, Step.PAIRED) {
             @Override void got(Boolean connected) {
                 if (Boolean.TRUE.equals(connected)) {
                     screen.show(Step.PAIRED, State.DONE, "Connected");
-                    install(false);
+                    identify();
                 } else {
                     screen.show(Step.PAIRED, State.RUNNING, "Needs the pairing code");
                     failed = Step.PAIRED;
                     pairingAddress = null;
-                    screen.ask(Need.CODE, CODE_HELP);
+                    screen.ask(Need.CODE, CODE_HELP, "", true);
                 }
             }
         });
@@ -240,22 +311,42 @@ final class PairingFlow {
                     screen.show(Step.PAIRED, State.FAILED, "Code not accepted");
                     failed = Step.PAIRED;
                     pairingAddress = null;
-                    screen.ask(manualPair ? Need.PAIR_ADDRESS : Need.CODE, "Wrong or expired code. Codes change each time Pair new device "
-                        + "opens; use the one on screen now.\n\n" + CODE_HELP);
+                    screen.ask(manualPair ? Need.PAIR_ADDRESS : Need.CODE, "Wrong or expired code. Codes change "
+                        + "each time Pair new device opens; use the one on screen now.\n\n" + CODE_HELP,
+                        manualPair ? host(debugging) + ":" : "", true);
                     return;
+                }
+                // The pairing screen is definitely on the watch. If the chosen address is a different
+                // device, switch to the Wireless debugging service on the watch's IP.
+                String watchHost = host(pairingAddress);
+                if (!watchHost.isEmpty() && !watchHost.equals(host(debugging))) {
+                    InetSocketAddress match = null;
+                    for (InetSocketAddress c : candidates) if (host(c).equals(watchHost)) match = c;
+                    if (match == null) {
+                        screen.show(Step.PAIRED, State.DONE, "Paired");
+                        screen.show(Step.DEBUGGING, State.FAILED, format(debugging) + " isn't the watch");
+                        failed = Step.DEBUGGING;
+                        screen.ask(Need.ADDRESS, "Paired with the watch at " + watchHost + ", but the address "
+                            + "above is a different device. Add the watch's Wireless debugging port below.\n"
+                            + WHERE_TO_LOOK, watchHost + ":", false);
+                        return;
+                    }
+                    debugging = match;
+                    screen.show(Step.DEBUGGING, State.DONE, format(match) + " (matches pairing screen)");
                 }
                 screen.show(Step.PAIRED, State.RUNNING, "Paired, connecting...");
                 env.connect(debugging, new Cb<Boolean>(id, Step.PAIRED) {
                     @Override void got(Boolean connected) {
                         if (Boolean.TRUE.equals(connected)) {
                             screen.show(Step.PAIRED, State.DONE, "Paired");
-                            install(false);
+                            identify();
                         } else {
                             screen.show(Step.PAIRED, State.DONE, "Paired");
-                            // Wireless debugging uses a new port when it is toggled; look it up again.
-                            debugging = null;
-                            stop(Step.DEBUGGING, "Paired, but the connection dropped",
-                                "Make sure Wireless debugging is still on, then tap Retry.");
+                            screen.show(Step.DEBUGGING, State.FAILED, "Can't connect to " + format(debugging));
+                            failed = Step.DEBUGGING;
+                            screen.ask(Need.ADDRESS, "Paired, but " + format(debugging) + " didn't accept the "
+                                + "connection. Check the port on the watch and fix it below.\n" + WHERE_TO_LOOK,
+                                format(debugging), false);
                         }
                     }
                 });
@@ -263,9 +354,38 @@ final class PairingFlow {
         });
     }
 
+    /** Verify 2 of 2: ask the connected device what it is before installing anything. */
+    private void identify() {
+        int id = run;
+        busy();
+        screen.show(Step.DEBUGGING, State.RUNNING, format(debugging) + ": checking device...");
+        env.identify(new Cb<String>(id, Step.DEBUGGING) {
+            @Override void got(String output) {
+                String[] lines = (output == null ? "" : output).trim().split("\\r?\\n");
+                String model = lines.length > 0 && !lines[0].trim().isEmpty() ? lines[0].trim() : "unknown device";
+                boolean watch = false;
+                for (int i = 1; i < lines.length; i++) {
+                    String line = lines[i].trim().toLowerCase();
+                    if (line.contains("watch") || line.equals("true")) watch = true;
+                }
+                if (watch) {
+                    screen.show(Step.DEBUGGING, State.DONE, format(debugging) + ", verified: " + model);
+                    env.remember(format(debugging));
+                    install(false);
+                } else {
+                    screen.show(Step.DEBUGGING, State.FAILED, format(debugging) + " is " + model);
+                    failed = Step.DEBUGGING;
+                    screen.ask(Need.CONFIRM, format(debugging) + " answered as \"" + model + "\", which doesn't "
+                        + "report being a watch. Change the address, or install anyway if you're sure.\n"
+                        + WHERE_TO_LOOK, format(debugging), true);
+                }
+            }
+        });
+    }
+
     private void install(boolean replaced) {
         int id = run;
-        screen.ask(Need.NONE, "");
+        busy();
         screen.show(Step.INSTALLED, State.RUNNING, replaced ? "Reinstalling..." : "Installing...");
         env.install(new Cb<String>(id, Step.INSTALLED) {
             @Override void got(String result) {
@@ -288,7 +408,7 @@ final class PairingFlow {
 
     private void verify() {
         int id = run;
-        screen.ask(Need.NONE, "");
+        busy();
         screen.show(Step.CONNECTED, State.RUNNING, "Opening on the watch...");
         env.openAndWait(new Cb<Boolean>(id, Step.CONNECTED) {
             @Override void got(Boolean connected) {
@@ -296,8 +416,7 @@ final class PairingFlow {
                     screen.show(Step.CONNECTED, State.DONE, "Ready");
                     finish();
                 } else {
-                    stop(Step.CONNECTED, "Not responding yet",
-                        "Open N3 Keypad on the watch, then tap Retry.");
+                    stop(Step.CONNECTED, "Not responding yet", "Open N3 Keypad on the watch, then tap Retry.");
                 }
             }
         });
@@ -305,14 +424,31 @@ final class PairingFlow {
 
     private void finish() {
         failed = null;
+        finished = true;
         env.close();
-        screen.ask(Need.DONE, "All set. You can turn off Wireless debugging on the watch to save battery.");
+        screen.ask(Need.DONE, "All set. You can turn off Wireless debugging on the watch to save battery.", "", false);
+    }
+
+    private void busy() {
+        screen.ask(Need.NONE, "", "", debugging != null);
     }
 
     private void stop(Step step, String detail, String help) {
         screen.show(step, State.FAILED, detail);
         failed = step;
-        screen.ask(Need.RETRY, help);
+        screen.ask(Need.RETRY, help, "", debugging != null && step != Step.WATCH);
+    }
+
+    private String prefill() {
+        return debugging != null ? format(debugging) : env.lastAddress();
+    }
+
+    static String format(InetSocketAddress a) {
+        return a == null ? "" : a.getHostString() + ":" + a.getPort();
+    }
+
+    private static String host(InetSocketAddress a) {
+        return a == null ? "" : a.getHostString();
     }
 
     static InetSocketAddress parseAddress(String text) {
@@ -332,7 +468,7 @@ final class PairingFlow {
         }
     }
 
-    /** Drops results from cancelled runs and turns errors into a failed step. */
+    /** Drops results from superseded runs and turns errors into a failed step. */
     private abstract class Cb<T> implements Callback<T> {
         private final int id;
         private final Step step;

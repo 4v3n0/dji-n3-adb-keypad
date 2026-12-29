@@ -41,12 +41,16 @@ The `wear` module is a watch app with the same gestures. The watch sends each ge
 The **Watch** label at the bottom left has a status dot: **green** when the watch app is connected, **gray** otherwise. Tap it to open **Watch setup**, a checklist that runs each step in order and marks it ✓ (done), … (working), ✗ (needs you), or – (skipped):
 
 1. **Watch connected:** the watch is connected through Galaxy Wearable. If the watch app is already connected, steps 2-4 are skipped.
-2. **Wireless debugging found:** the phone finds the watch on Wi-Fi. If it can't, the screen shows the one-time watch settings. Fix them and tap **Retry**, or type the IP:port shown under Wireless debugging.
-3. **Phone paired with watch:** only the first time. Open **Wireless debugging > Pair new device** on the watch and type the 6-digit code; pairing starts as soon as the sixth digit is in. If the pairing screen can't be found automatically, it also asks for the IP:port shown under the code.
+2. **Wireless debugging address:** the phone finds the watch's IP:port on Wi-Fi and verifies it twice before installing anything:
+   - **Answering:** the port responds. A stale port (it changes every time Wireless debugging is toggled) is caught here.
+   - **Is a watch:** once connected, the device reports its model and whether it's a watch. Step 2 then shows, for example, `192.168.1.50:37123, verified: SM-L310`. If it isn't a watch, you can change the address or choose **Install anyway**.
+   - If several devices have Wireless debugging on, it picks the IP that worked last time. Otherwise it lists them so you can confirm or edit the address.
+   - If nothing is found, the box is pre-filled with the last working address so you only need to fix the port.
+3. **Phone paired with watch:** only the first time. Open **Wireless debugging > Pair new device** on the watch and type the 6-digit code; pairing starts on the sixth digit. If the pairing screen is on a different IP than the chosen address, the app switches to the watch's address automatically.
 4. **Watch app installed:** installs the watch app bundled in the phone app. An old copy from a different build is removed and replaced automatically.
 5. **Watch app connected:** opens the app on the watch and waits for it to check in. The dot turns green.
 
-**Retry** continues from the step that failed. When everything is green, **Reinstall** pushes the watch app again (useful after a new build). Turn Wireless debugging off on the watch when you're done. You can still install from a PC: `adb pair`, `adb connect`, then `adb install wear-debug.apk`.
+**Change address** is available from step 2 until setup finishes, including during pairing and install. It stops the current step and opens the address box with the current IP:port to edit; **Check address** verifies the new one and continues. **Retry** continues from the step that failed. When everything is green, **Reinstall** pushes the watch app again (useful after a new build). Turn Wireless debugging off on the watch when you're done. You can still install from a PC: `adb pair`, `adb connect`, then `adb install wear-debug.apk`.
 
 ## Safety checks
 

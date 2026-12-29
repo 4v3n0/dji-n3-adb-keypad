@@ -24,12 +24,16 @@ import com.google.android.gms.wearable.Node;
 import com.google.android.gms.wearable.Wearable;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.NetworkInterface;
+import java.net.Socket;
 import java.net.SocketException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumMap;
+import java.util.LinkedHashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -168,15 +172,19 @@ final class WatchSetup implements CapabilityClient.OnCapabilityChangedListener {
                 .setTitle("Watch setup")
                 .setView(scroll)
                 .setPositiveButton("Retry", null)   // click handlers set below so the dialog stays open
-                .setNeutralButton("Reinstall", null)
+                .setNeutralButton("Change address", null)
                 .setNegativeButton("Close", null)
                 .create();
             dialog.setOnShowListener(d -> {
                 action = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
                 extra = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
                 action.setOnClickListener(v -> submit());
-                extra.setOnClickListener(v -> flow.start(true));
-                ask(PairingFlow.Need.NONE, "");
+                // Neutral button: "Change address" during setup, "Reinstall" once everything is green.
+                extra.setOnClickListener(v -> {
+                    if (need == PairingFlow.Need.DONE) flow.start(true);
+                    else flow.changeAddress();
+                });
+                ask(PairingFlow.Need.NONE, "", "", false);
                 flow.start(false);
             });
             dialog.setOnDismissListener(d -> {
@@ -190,10 +198,8 @@ final class WatchSetup implements CapabilityClient.OnCapabilityChangedListener {
             switch (need) {
                 case CODE: flow.pairWith(text(code), null); break;
                 case PAIR_ADDRESS: flow.pairWith(text(code), text(address)); break;
-                case ADDRESS:
-                    if (text(address).isEmpty()) flow.retry();
-                    else flow.useAddress(text(address));
-                    break;
+                case ADDRESS: flow.useAddress(text(address)); break;
+                case CONFIRM: flow.installAnyway(); break;
                 case DONE: dialog.dismiss(); break;
                 default: flow.retry(); break;
             }
@@ -212,7 +218,7 @@ final class WatchSetup implements CapabilityClient.OnCapabilityChangedListener {
             if (step == PairingFlow.Step.CONNECTED && state == PairingFlow.State.DONE) setConnected(true);
         }
 
-        @Override public void ask(PairingFlow.Need next, String text) {
+        @Override public void ask(PairingFlow.Need next, String text, String prefill, boolean change) {
             need = next;
             help.setText(text);
             help.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
@@ -220,18 +226,25 @@ final class WatchSetup implements CapabilityClient.OnCapabilityChangedListener {
             boolean wantsAddress = next == PairingFlow.Need.ADDRESS || next == PairingFlow.Need.PAIR_ADDRESS;
             code.setVisibility(wantsCode ? View.VISIBLE : View.GONE);
             address.setVisibility(wantsAddress ? View.VISIBLE : View.GONE);
+            address.setHint(next == PairingFlow.Need.PAIR_ADDRESS
+                ? "Pairing IP:port (under the code)" : "Watch IP:port, e.g. 192.168.1.50:37123");
+            if (wantsAddress) {
+                address.setText(prefill == null ? "" : prefill);
+                address.setSelection(address.getText() == null ? 0 : address.getText().length());
+            }
             if (wantsCode) { code.setText(""); code.requestFocus(); }
             else if (wantsAddress) address.requestFocus();
-            if (!wantsAddress) address.setText("");
             if (action == null) return;
             switch (next) {
                 case CODE: case PAIR_ADDRESS: action.setText("Pair"); break;
-                case ADDRESS: action.setText("Retry / Use address"); break;
+                case ADDRESS: action.setText("Check address"); break;
+                case CONFIRM: action.setText("Install anyway"); break;
                 case DONE: action.setText("Done"); break;
                 default: action.setText("Retry"); break;
             }
             action.setVisibility(next == PairingFlow.Need.NONE ? View.GONE : View.VISIBLE);
-            extra.setVisibility(next == PairingFlow.Need.DONE ? View.VISIBLE : View.GONE);
+            extra.setText(next == PairingFlow.Need.DONE ? "Reinstall" : "Change address");
+            extra.setVisibility(next == PairingFlow.Need.DONE || change ? View.VISIBLE : View.GONE);
         }
 
         private String text(EditText field) {
@@ -254,12 +267,37 @@ final class WatchSetup implements CapabilityClient.OnCapabilityChangedListener {
                 .addOnFailureListener(e -> cb.ok(false));
         }
 
-        @Override public void findDebugging(PairingFlow.Callback<InetSocketAddress> cb) {
+        @Override public void findDebugging(PairingFlow.Callback<List<InetSocketAddress>> cb) {
             discover(CONNECT_SERVICE, 8000, cb::ok);
         }
 
         @Override public void findPairing(PairingFlow.Callback<InetSocketAddress> cb) {
-            discover(PAIRING_SERVICE, 10000, cb::ok);
+            discover(PAIRING_SERVICE, 10000, found -> cb.ok(found.isEmpty() ? null : found.get(0)));
+        }
+
+        @Override public void reachable(InetSocketAddress address, PairingFlow.Callback<Boolean> cb) {
+            background(cb, () -> {
+                try (Socket socket = new Socket()) {
+                    socket.connect(new InetSocketAddress(address.getHostString(), address.getPort()), 3000);
+                    return true;
+                } catch (Exception noAnswer) {
+                    return false;
+                }
+            });
+        }
+
+        @Override public void identify(PairingFlow.Callback<String> cb) {
+            background(cb, () -> requireAdb().shell("getprop ro.product.model; getprop ro.build.characteristics; "
+                + "pm has-feature android.hardware.type.watch"));
+        }
+
+        @Override public String lastAddress() {
+            return activity.getSharedPreferences("settings", Context.MODE_PRIVATE).getString("watch_address", "");
+        }
+
+        @Override public void remember(String address) {
+            activity.getSharedPreferences("settings", Context.MODE_PRIVATE).edit()
+                .putString("watch_address", address).apply();
         }
 
         @Override public void connect(InetSocketAddress address, PairingFlow.Callback<Boolean> cb) {
@@ -363,35 +401,55 @@ final class WatchSetup implements CapabilityClient.OnCapabilityChangedListener {
         }
     }
 
-    /** Finds the first ADB service of {@code type} on the local network that isn't this phone. */
-    private void discover(String type, long timeoutMs, Consumer<InetSocketAddress> result) {
+    /**
+     * Collects every IPv4 ADB service of {@code type} on the local network that isn't this phone.
+     * Returns 2.5 s after the first one is found (to catch others), or at {@code timeoutMs}.
+     */
+    private void discover(String type, long timeoutMs, Consumer<List<InetSocketAddress>> result) {
         NsdManager nsd = (NsdManager) activity.getSystemService(Context.NSD_SERVICE);
         Set<InetAddress> self = localAddresses();
+        Map<String, InetSocketAddress> found = new LinkedHashMap<>(); // UI thread only
         AtomicBoolean done = new AtomicBoolean();
         NsdManager.DiscoveryListener[] listener = new NsdManager.DiscoveryListener[1];
-        Consumer<InetSocketAddress> finish = address -> {
+        Runnable finish = () -> {
             if (!done.compareAndSet(false, true)) return;
             try { nsd.stopServiceDiscovery(listener[0]); } catch (IllegalArgumentException ignored) { }
-            ui.post(() -> result.accept(address));
+            ui.post(() -> result.accept(new ArrayList<>(found.values())));
         };
         listener[0] = new NsdManager.DiscoveryListener() {
             @Override public void onDiscoveryStarted(String t) { }
             @Override public void onDiscoveryStopped(String t) { }
-            @Override public void onStartDiscoveryFailed(String t, int code) { finish.accept(null); }
+            @Override public void onStartDiscoveryFailed(String t, int code) { finish.run(); }
             @Override public void onStopDiscoveryFailed(String t, int code) { }
             @Override public void onServiceLost(NsdServiceInfo s) { }
-            @Override public void onServiceFound(NsdServiceInfo found) {
-                nsd.resolveService(found, new NsdManager.ResolveListener() {
-                    @Override public void onResolveFailed(NsdServiceInfo s, int code) { }
-                    @Override public void onServiceResolved(NsdServiceInfo s) {
-                        InetAddress host = s.getHost();
-                        if (host != null && !self.contains(host)) finish.accept(new InetSocketAddress(host, s.getPort()));
-                    }
+            @Override public void onServiceFound(NsdServiceInfo service) {
+                resolve(nsd, service, 3, s -> {
+                    InetAddress host = s.getHost();
+                    if (!(host instanceof Inet4Address) || self.contains(host)) return;
+                    String ip = host.getHostAddress();
+                    InetSocketAddress address = InetSocketAddress.createUnresolved(ip, s.getPort());
+                    ui.post(() -> {
+                        if (done.get()) return;
+                        boolean first = found.isEmpty();
+                        found.put(ip + ":" + s.getPort(), address);
+                        if (first) ui.postDelayed(finish, 2500);
+                    });
                 });
             }
         };
         nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, listener[0]);
-        ui.postDelayed(() -> finish.accept(null), timeoutMs);
+        ui.postDelayed(finish, timeoutMs);
+    }
+
+    /** Older Android resolves one service at a time; wait and try again if another is in progress. */
+    private void resolve(NsdManager nsd, NsdServiceInfo service, int tries, Consumer<NsdServiceInfo> done) {
+        nsd.resolveService(service, new NsdManager.ResolveListener() {
+            @Override public void onServiceResolved(NsdServiceInfo s) { done.accept(s); }
+            @Override public void onResolveFailed(NsdServiceInfo s, int code) {
+                if (code == NsdManager.FAILURE_ALREADY_ACTIVE && tries > 1)
+                    ui.postDelayed(() -> resolve(nsd, service, tries - 1, done), 300);
+            }
+        });
     }
 
     private static Set<InetAddress> localAddresses() {
