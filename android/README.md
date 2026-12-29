@@ -2,7 +2,7 @@
 
 Unofficial phone remote for DJI Goggles N3. A gesture pad sends the same input events as the Windows app over a USB OTG connection: **swipe** up, down, left, or right to move, **tap** to select, and **double-tap** to go back. No PC, no internet, and no root on the phone.
 
-**Requirements:** Android 11+ phone with USB host (OTG) support, an OTG adapter, and a USB data cable. Goggles N3 on firmware **V01.00.0900** that already expose a **root ADB shell** over USB. The app does not root, flash, or change the goggles.
+**Requirements:** Android 11+ phone with USB host (OTG) support, a **USB-C OTG adapter** (a direct USB-C to USB-C cable does not work), and a USB data cable. Goggles N3 on firmware **V01.00.0900** that already expose a **root ADB shell** over USB. The app does not root, flash, or change the goggles.
 
 ## Build
 
@@ -11,6 +11,19 @@ Unofficial phone remote for DJI Goggles N3. A gesture pad sends the same input e
 3. Download the **n3-keypad-apk** artifact. It contains `app-debug.apk` (phone) and `wear-debug.apk` (watch). The phone app also carries the watch app inside it.
 
 Local build: Android Studio, or `gradle assembleDebug` with JDK 17, Gradle 8.11 and the Android SDK.
+
+## Cable and adapter: use a USB-C OTG adapter
+
+A **direct USB-C to USB-C cable between the phone and the goggles does not work.** In testing (Galaxy S26 Ultra and Goggles N3) the phone did not detect the goggles and only showed a slow-charging notice. Connect them through a USB-C OTG adapter instead:
+
+```
+phone > USB-C OTG adapter (USB-C male to USB-A female) > USB-A to USB-C data cable > powered-on goggles
+```
+
+- The adapter needs a **USB-C male** plug (into the phone) and a **USB-A female** socket (the cable plugs into it). Adapters the other way around (USB-C female to USB-A male) do not work.
+- Use a **data** cable, not a charge-only cable.
+- If the phone's USB notification offers **USB controlled by**, choose **This device**.
+- This was tested on one phone model. Other phones may behave differently.
 
 ## Install and use
 

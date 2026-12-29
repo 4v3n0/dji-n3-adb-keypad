@@ -392,7 +392,7 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
         worker.execute(() -> {
             try {
                 UsbDevice device = findDevice();
-                if (device == null) throw new IOException("No goggles found. Connect them through the OTG adapter.");
+                if (device == null) throw new IOException("No goggles found. Use a USB-C OTG adapter; a direct USB-C to USB-C cable does not work.");
                 if (!usb.hasPermission(device)) {
                     ui.post(() -> {
                         busy = false;
