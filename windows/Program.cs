@@ -104,6 +104,9 @@ internal sealed class Keypad : Form
     {
         reconnect=NewButton("Check USB"); editKeys=NewButton("Hotkeys");
         Text="DJI Goggles N3 USB Keypad";
+        // Window and taskbar icon, embedded in the EXE (see app.ico).
+        using (var iconStream=typeof(Keypad).Assembly.GetManifestResourceStream("Keypad.Icon"))
+            if(iconStream!=null)Icon=new Icon(iconStream);
         StartPosition=FormStartPosition.CenterScreen; ClientSize=new Size(382,306); MinimumSize=new Size(348,332);
         var grid=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(14),ColumnCount=3,RowCount=6};
         for(int i=0;i<3;i++)grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100f/3));

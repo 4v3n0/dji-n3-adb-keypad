@@ -8,4 +8,7 @@
     <DebugType>none</DebugType><EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
   </PropertyGroup>
   <ItemGroup><EmbeddedResource Include="adb-payload.zip" LogicalName="Keypad.AdbPayload" /></ItemGroup>
+  <!-- App icon: shown on the EXE and (embedded below) in the window title bar and taskbar -->
+  <PropertyGroup><ApplicationIcon>app.ico</ApplicationIcon></PropertyGroup>
+  <ItemGroup><EmbeddedResource Include="app.ico" LogicalName="Keypad.Icon" /></ItemGroup>
 </Project>

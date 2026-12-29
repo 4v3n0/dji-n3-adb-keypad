@@ -34,7 +34,7 @@ public final class KeypadService extends Service {
         PendingIntent open = PendingIntent.getActivity(this, 0,
             new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
         Notification notification = new Notification.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setSmallIcon(R.drawable.ic_stat_goggles)
             .setContentTitle("N3 Keypad connected")
             .setContentText("Watch gestures work while the phone is locked.")
             .setContentIntent(open)
