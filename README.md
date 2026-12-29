@@ -2,7 +2,7 @@
 
 Unofficial phone remote for DJI Goggles N3. A gesture pad sends the same input events as N3 Keypad V1 for Windows over a USB OTG connection: **swipe** up, down, left, or right to move, **tap** to select, and **double-tap** to go back. No PC, no internet, and no root on the phone.
 
-**Requirements:** Android 10+ phone with USB host (OTG) support, an OTG adapter, and a USB data cable. Goggles N3 on firmware **V01.00.0900** that already expose a **root ADB shell** over USB. The app does not root, flash, or change the goggles.
+**Requirements:** Android 11+ phone with USB host (OTG) support, an OTG adapter, and a USB data cable. Goggles N3 on firmware **V01.00.0900** that already expose a **root ADB shell** over USB. The app does not root, flash, or change the goggles.
 
 ## Build
 
@@ -32,12 +32,21 @@ The `wear` module is a watch app with the same gestures. The watch sends each ge
 - Swipe-to-dismiss is turned off so swipe right works. Leave the app with the watch's **Back** button.
 - The phone and watch apps must come from the **same build**. Wear OS only passes messages between apps with the same ID and signing key.
 
-### Install on the watch (one time per build)
+### Watch icon and installing from the phone
 
-1. On the watch: **Settings > About watch > Software information**, tap **Software version** 5 times to enable Developer options.
-2. **Settings > Developer options**: turn on **ADB debugging** and **Wireless debugging**. Put the watch and PC on the same Wi-Fi.
-3. In **Wireless debugging**, tap **Pair new device** and run on the PC: `adb pair <ip>:<pairing-port>` and enter the code.
-4. Then run `adb connect <ip>:<port>` (the port shown on the main Wireless debugging screen) and `adb install wear-debug.apk`.
+The **Watch** label at the bottom left of the phone app has a status dot: **green** when a watch with the app is connected, **gray** otherwise. Tap it to check, step by step:
+
+1. **No watch connected:** connect it in the Galaxy Wearable app.
+2. **Watch app installed:** the dot turns green.
+3. **App missing:** the phone looks for the watch's **Wireless debugging** on your Wi-Fi.
+   - **Not found:** the app shows how to enable it (Developer options, ADB debugging, Wireless debugging, same Wi-Fi as the phone).
+   - **Found:** tap **Install**. The first time, open **Wireless debugging > Pair new device** on the watch and enter the 6-digit code. The phone then installs the watch app bundled inside it.
+
+Turn Wireless debugging off on the watch when you're done. You can still install from a PC: `adb pair`, `adb connect`, then `adb install wear-debug.apk`.
+
+## Invert Up/Down
+
+The **Invert Up/Down** toggle at the bottom right swaps Up and Down for both phone and watch gestures. The setting is saved.
 
 ## Safety checks
 
@@ -47,7 +56,8 @@ Before enabling the buttons, the app confirms the device is `e3t_zv300` on firmw
 
 - The app creates its own ADB key on first run. If the goggles require key approval and don't accept it, the app reports that instead of connecting.
 - CI builds are signed with a temporary debug key. To install a newer build, uninstall the old one first.
-- The ADB client is a minimal implementation in `AdbUsb.java`. The phone-watch link uses Google Play services (`play-services-wearable`), which is proprietary; everything else has no third-party code.
+- The goggles connection uses the minimal ADB client in `AdbUsb.java`, with no third-party code.
+- Third-party components, each under its own license: Google Play services `play-services-wearable` (proprietary, phone-watch messaging); [libadb-android](https://github.com/MuntashirAkon/libadb-android) (wireless ADB pairing for the watch install; see its license files); Conscrypt (Apache 2.0); Bouncy Castle (MIT-style).
 
 ## License
 

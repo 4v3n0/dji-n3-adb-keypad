@@ -35,7 +35,7 @@ final class AdbKey {
         this.publicKey = publicKey;
     }
 
-    static AdbKey loadOrCreate(File dir) throws GeneralSecurityException, IOException {
+    static synchronized AdbKey loadOrCreate(File dir) throws GeneralSecurityException, IOException {
         File priv = new File(dir, "adbkey.pk8"), pub = new File(dir, "adbkey.x509");
         KeyFactory rsa = KeyFactory.getInstance("RSA");
         if (priv.isFile() && pub.isFile()) {
@@ -54,6 +54,8 @@ final class AdbKey {
         Files.write(pub.toPath(), pair.getPublic().getEncoded());
         return new AdbKey(pair.getPrivate(), (RSAPublicKey) pair.getPublic());
     }
+
+    PrivateKey privateKey() { return privateKey; }
 
     /** Signs an ADB AUTH token (PKCS#1 v1.5, SHA-1 DigestInfo over the raw token). */
     byte[] sign(byte[] token) throws GeneralSecurityException {

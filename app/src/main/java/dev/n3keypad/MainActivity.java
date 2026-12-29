@@ -7,6 +7,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
@@ -22,6 +23,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -60,6 +62,9 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
     private TextView pad;
     private View led;
     private Button check;
+    private CheckBox invert;
+    private SharedPreferences prefs;
+    private WatchSetup watch;
 
     private final BroadcastReceiver usbEvents = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
@@ -77,13 +82,20 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         usb = (UsbManager) getSystemService(USB_SERVICE);
+        prefs = getSharedPreferences("settings", MODE_PRIVATE);
         setContentView(buildUi());
+        watch.start();
         IntentFilter filter = new IntentFilter(ACTION_PERMISSION);
         filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(usbEvents, filter, RECEIVER_NOT_EXPORTED);
         else registerReceiver(usbEvents, filter);
         Wearable.getMessageClient(getApplicationContext()).addListener(this);
         connect();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        watch.refresh();
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -93,6 +105,7 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
 
     @Override protected void onDestroy() {
         unregisterReceiver(usbEvents);
+        watch.stop();
         Wearable.getMessageClient(getApplicationContext()).removeListener(this);
         worker.execute(this::disconnect);
         worker.shutdown();
@@ -134,10 +147,39 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
         ledSize.bottomMargin = (int) (16 * dp);
         root.addView(led, ledSize);
 
+        // Bottom bar: watch status (left), Check USB (center), invert toggle (right).
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView watchIcon = new TextView(this);
+        watchIcon.setText("Watch");
+        GradientDrawable watchDot = new GradientDrawable();
+        watchDot.setShape(GradientDrawable.OVAL);
+        watchDot.setColor(GRAY);
+        watchDot.setSize((int) (12 * dp), (int) (12 * dp));
+        watchIcon.setCompoundDrawablesRelativeWithIntrinsicBounds(watchDot, null, null, null);
+        watchIcon.setCompoundDrawablePadding((int) (6 * dp));
+        watchIcon.setPadding(0, (int) (12 * dp), 0, (int) (12 * dp));
+        watch = new WatchSetup(this, watchIcon, watchDot);
+        watchIcon.setOnClickListener(v -> watch.onTap());
+        bar.addView(watchIcon, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
         check = new Button(this);
         check.setText("Check USB");
         check.setOnClickListener(v -> connect());
-        root.addView(check, new LinearLayout.LayoutParams((int) (200 * dp), ViewGroup.LayoutParams.WRAP_CONTENT));
+        bar.addView(check, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        invert = new CheckBox(this);
+        invert.setText("Invert Up/Down");
+        invert.setTextSize(13);
+        invert.setChecked(prefs.getBoolean("invert", false));
+        invert.setOnCheckedChangeListener((b, on) -> prefs.edit().putBoolean("invert", on).apply());
+        LinearLayout.LayoutParams right = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        right.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
+        bar.addView(invert, right);
+
+        root.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return root;
     }
 
@@ -229,7 +271,9 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
     }
 
     /** Sends one key press. Gestures made while another press is in flight are ignored. */
-    private void press(int action, String watch) {
+    private void press(int gesture, String watch) {
+        // Invert swaps Up and Down for both phone and watch gestures.
+        int action = invert.isChecked() && (gesture == UP || gesture == DOWN) ? (gesture == UP ? DOWN : UP) : gesture;
         AdbUsb session = adb;
         if (busy || session == null) return;
         busy = true;
