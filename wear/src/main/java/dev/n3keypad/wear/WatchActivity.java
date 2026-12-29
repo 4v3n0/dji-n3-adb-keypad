@@ -29,7 +29,10 @@ public final class WatchActivity extends Activity implements MessageClient.OnMes
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        // Stay awake while the app is open, and show over the watch's lock screen.
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        setShowWhenLocked(true);
+        setTurnScreenOn(true);
         float dp = getResources().getDisplayMetrics().density;
         face = new TextView(this);
         face.setText(HINT);

@@ -7,8 +7,8 @@ android {
         applicationId = "dev.n3keypad"
         minSdk = 30 // wireless ADB pairing needs Android 11+
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.4.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -23,6 +23,7 @@ dependencies {
     implementation("com.google.android.gms:play-services-wearable:18.1.0")
     implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
     implementation("org.conscrypt:conscrypt-android:2.5.3")
+    // Same Bouncy Castle family and version that libadb-android already uses.
     implementation("org.bouncycastle:bcpkix-jdk15to18:1.81")
 }
 

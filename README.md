@@ -7,8 +7,8 @@ Unofficial phone remote for DJI Goggles N3. A gesture pad sends the same input e
 ## Build
 
 1. Push this folder to a GitHub repository.
-2. Open **Actions → Build APK → Run workflow**.
-3. Download the **n3-keypad-apk** artifact. It contains `app-debug.apk` (phone) and `wear-debug.apk` (watch).
+2. Open **Actions > Build APK > Run workflow** (it also runs on every push).
+3. Download the **n3-keypad-apk** artifact. It contains `app-debug.apk` (phone) and `wear-debug.apk` (watch). The phone app also carries the watch app inside it.
 
 Local build: Android Studio, or `gradle assembleDebug` with JDK 17, Gradle 8.11 and the Android SDK.
 
@@ -16,19 +16,23 @@ Local build: Android Studio, or `gradle assembleDebug` with JDK 17, Gradle 8.11 
 
 1. Open the `.apk` on the phone and allow installing from that app when Android asks.
 2. Stop other ADB tools first (for Termux: `termux-adb kill-server`). Only one app can hold the goggles' ADB connection.
-3. Connect **phone → OTG adapter → cable → powered-on goggles**. Allow USB access when prompted.
+3. Connect **phone > OTG adapter > cable > powered-on goggles**. Allow USB access when prompted.
 4. Wait for the green status light and the green pad border, then swipe or tap anywhere on the pad. **Check USB** reconnects.
 
 A single tap is sent after a short pause, because the app waits to make sure it isn't the first half of a double-tap.
 
 The status light is gray when disconnected, amber while working, green when ready, and red on error (the error also appears as a message). Long-press it to see the status text.
 
+## Invert Up/Down
+
+The **Invert Up/Down** toggle at the bottom right swaps Up and Down for both phone and watch gestures. The setting is saved.
 
 ## Watch companion (Wear OS)
 
 The `wear` module is a watch app with the same gestures. The watch sends each gesture to the phone app over Bluetooth, and the phone forwards it to the goggles and replies with a status line (for example **Select sent**).
 
-- Keep the phone app open and connected (green). The watch shows **Phone not ready** otherwise.
+- Once the goggles are connected (green), the watch keeps working with the phone app in the background or the phone locked. A **N3 Keypad connected** notification shows while this is active; it ends when the goggles are unplugged or the app is closed. The watch shows **Phone not ready** if the goggles aren't connected.
+- The watch app keeps the watch screen on while it's open and shows over the watch's lock screen. Apps can't turn off the watch's screen lock; to remove it, change it in the watch's security settings.
 - Swipe-to-dismiss is turned off so swipe right works. Leave the app with the watch's **Back** button.
 - The phone and watch apps must come from the **same build**. Wear OS only passes messages between apps with the same ID and signing key.
 
@@ -44,18 +48,14 @@ The **Watch** label at the bottom left of the phone app has a status dot: **gree
 
 Turn Wireless debugging off on the watch when you're done. You can still install from a PC: `adb pair`, `adb connect`, then `adb install wear-debug.apk`.
 
-## Invert Up/Down
-
-The **Invert Up/Down** toggle at the bottom right swaps Up and Down for both phone and watch gestures. The setting is saved.
-
 ## Safety checks
 
-Before enabling the buttons, the app confirms the device is `e3t_zv300` on firmware `01.00.09.00`, that the shell is root, and that the input devices match the verified mapping. If anything differs, nothing is sent.
+Before enabling the pad, the app confirms the device is `e3t_zv300` on firmware `01.00.09.00`, that the shell is root, and that the input devices match the verified mapping. If anything differs, nothing is sent.
 
 ## Notes
 
 - The app creates its own ADB key on first run. If the goggles require key approval and don't accept it, the app reports that instead of connecting.
-- CI builds are signed with a temporary debug key. To install a newer build, uninstall the old one first.
+- CI builds are signed with a temporary debug key. To install a newer build, uninstall the old one first, on both phone and watch.
 - The goggles connection uses the minimal ADB client in `AdbUsb.java`, with no third-party code.
 - Third-party components, each under its own license: Google Play services `play-services-wearable` (proprietary, phone-watch messaging); [libadb-android](https://github.com/MuntashirAkon/libadb-android) (wireless ADB pairing for the watch install; see its license files); Conscrypt (Apache 2.0); Bouncy Castle (MIT-style).
 

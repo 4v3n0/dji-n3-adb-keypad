@@ -8,6 +8,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
@@ -58,6 +59,7 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
     private AdbKey key;            // worker thread only
     private volatile AdbUsb adb;   // null when not connected
     private boolean busy, ready;   // UI thread only
+    private boolean keepAlive;     // KeypadService running
     private float dp;
     private TextView pad;
     private View led;
@@ -85,6 +87,10 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
         setContentView(buildUi());
         watch.start();
+        // The background notification needs this on Android 13+; the app works without it.
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, 1);
         IntentFilter filter = new IntentFilter(ACTION_PERMISSION);
         filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(usbEvents, filter, RECEIVER_NOT_EXPORTED);
@@ -105,6 +111,7 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
 
     @Override protected void onDestroy() {
         unregisterReceiver(usbEvents);
+        setKeepAlive(false);
         watch.stop();
         Wearable.getMessageClient(getApplicationContext()).removeListener(this);
         worker.execute(this::disconnect);
@@ -219,20 +226,20 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
         byte[] data = event.getData();
         if (!ACTION_PATH.equals(event.getPath()) || data == null || data.length != 1) return;
         int action = data[0];
-        String watch = event.getSourceNodeId();
+        String source = event.getSourceNodeId();
         if (action < 0 || action >= NAMES.length) return;
         runOnUiThread(() -> {
-            if (!ready) reply(watch, "Phone not ready");
-            else if (busy) reply(watch, "Busy");
-            else press(action, watch);
+            if (!ready) reply(source, "Phone not ready");
+            else if (busy) reply(source, "Busy");
+            else press(action, source);
         });
     }
 
     /** Sends a short status line back to the watch that made the request. */
-    private void reply(String watch, String status) {
-        if (watch != null)
+    private void reply(String node, String status) {
+        if (node != null)
             Wearable.getMessageClient(getApplicationContext())
-                .sendMessage(watch, STATUS_PATH, status.getBytes(StandardCharsets.UTF_8));
+                .sendMessage(node, STATUS_PATH, status.getBytes(StandardCharsets.UTF_8));
     }
 
     /** Finds the goggles, gets USB permission, opens ADB, and verifies the target. */
@@ -271,7 +278,7 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
     }
 
     /** Sends one key press. Gestures made while another press is in flight are ignored. */
-    private void press(int gesture, String watch) {
+    private void press(int gesture, String node) {
         // Invert swaps Up and Down for both phone and watch gestures.
         int action = invert.isChecked() && (gesture == UP || gesture == DOWN) ? (gesture == UP ? DOWN : UP) : gesture;
         AdbUsb session = adb;
@@ -288,11 +295,11 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
                 if (!session.shell(command).contains("__RC=0"))
                     throw new IOException(NAMES[action] + " was not accepted by the goggles.");
                 report(GREEN, NAMES[action] + " sent", true);
-                reply(watch, NAMES[action] + " sent");
+                reply(node, NAMES[action] + " sent");
             } catch (Exception e) {
                 disconnect();
                 report(RED, message(e), false);
-                reply(watch, message(e));
+                reply(node, message(e));
             }
         });
     }
@@ -345,11 +352,21 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
 
     private void showState(int color, String status, boolean nowReady) {
         ready = nowReady;
+        setKeepAlive(nowReady);
         setLed(color, status);
         pad.setAlpha(nowReady ? 1f : 0.4f);
         if (!nowReady) pad.setText(HINT);
         ((GradientDrawable) pad.getBackground()).setStroke((int) (2 * dp), nowReady ? GREEN : GRAY);
         check.setEnabled(!busy);
+    }
+
+    /** Runs KeypadService only while the goggles are ready, so the watch works in the background. */
+    private void setKeepAlive(boolean on) {
+        if (on == keepAlive) return;
+        keepAlive = on;
+        Intent service = new Intent(this, KeypadService.class);
+        if (on) startForegroundService(service);
+        else stopService(service);
     }
 
     private void setLed(int color, String status) {
