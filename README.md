@@ -8,7 +8,7 @@ Control the menus of **DJI Goggles N3** from another device when the goggles' ow
 
 | Platform | Folder | Status | How it connects |
 |---|---|---|---|
-| **Windows** | [`windows/`](windows/) | Keypad V1: working | USB ADB from a PC (single portable EXE) |
+| **Windows** | [`windows/`](windows/) | Working | USB ADB from a PC (single portable EXE) |
 | **Android phone + Wear OS watch** | [`android/`](android/) | Working | USB OTG from the phone; the watch controls it through the phone |
 
 More platforms may follow. Each one lives in its own folder and follows the shared rules in [`docs/`](docs/).

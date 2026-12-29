@@ -1,4 +1,4 @@
-# ADB Keypad for DJI Goggles N3 - Windows (Keypad V1)
+# ADB Keypad for DJI Goggles N3 - Windows
 
 A small Windows app that sends **Up, Down, Left, Right, Select, and Back** to DJI Goggles N3 over USB ADB. It builds into a single portable `DJI-N3-USB-Keypad.exe`: no installer, and ADB is embedded inside it.
 

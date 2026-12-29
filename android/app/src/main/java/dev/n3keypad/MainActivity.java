@@ -59,7 +59,7 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
     private static final String ACTION_PERMISSION = "dev.n3keypad.USB_PERMISSION";
     static final int UP = 0, DOWN = 1, LEFT = 2, RIGHT = 3, SELECT = 4, BACK = 5;
     private static final String[] NAMES = {"Up", "Down", "Left", "Right", "Select", "Back"};
-    // {input node, key code}, same mapping as Keypad V1.
+    // {input node, key code}, same mapping as the Windows app.
     private static final int[][] MAP = {{2, 108}, {2, 103}, {2, 106}, {2, 105}, {0, 28}, {0, 158}};
     private static final String HINT = "Swipe to move\nTap = Select\nDouble tap = Back";
     private static final int GRAY = 0xFF808080, AMBER = 0xFFFFC107, GREEN = 0xFF2ECC71, RED = 0xFFFF5252;
@@ -448,7 +448,7 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
         });
     }
 
-    /** Same safety checks as Keypad V1: never send input to an unverified target. */
+    /** Same safety checks as the Windows app: never send input to an unverified target. */
     private static void verify(AdbUsb s) throws IOException {
         if (!"e3t_zv300".equals(s.shell("getprop ro.product.device").trim())
                 || !"01.00.09.00".equals(s.shell("getprop dji.prop.external_version").trim()))

@@ -1,6 +1,6 @@
 # ADB Keypad for DJI Goggles N3 - Android (phone + Wear OS)
 
-Unofficial phone remote for DJI Goggles N3. A gesture pad sends the same input events as N3 Keypad V1 for Windows over a USB OTG connection: **swipe** up, down, left, or right to move, **tap** to select, and **double-tap** to go back. No PC, no internet, and no root on the phone.
+Unofficial phone remote for DJI Goggles N3. A gesture pad sends the same input events as the Windows app over a USB OTG connection: **swipe** up, down, left, or right to move, **tap** to select, and **double-tap** to go back. No PC, no internet, and no root on the phone.
 
 **Requirements:** Android 11+ phone with USB host (OTG) support, an OTG adapter, and a USB data cable. Goggles N3 on firmware **V01.00.0900** that already expose a **root ADB shell** over USB. The app does not root, flash, or change the goggles.
 
