@@ -34,6 +34,7 @@ internal static class Program
 internal sealed class Keypad : Form
 {
     private static readonly string[] Actions={"Up","Down","Left","Right","Select","Back"};
+    private int directionNode=2; // 2 = ext_key (firmware 0900), 3 = omc_keys (firmware 1500)
     private static readonly (int Node,int Code)[] Map={(2,108),(2,103),(2,106),(2,105),(0,28),(0,158)};
     private static readonly (string Name,uint Flag,int Left,int Right)[] Mods={
         ("Ctrl",2,0xA2,0xA3),("Alt",1,0xA4,0xA5),("Shift",4,0xA0,0xA1),("Win",8,0x5B,0x5C)
@@ -426,7 +427,7 @@ internal sealed class Keypad : Form
             if(adb.Length==0)adb=ExtractAdb();
             string serial=await Check();
             if(action is int a){
-                var (node,code)=Map[a];string dev=$"/dev/input/event{node}";
+                var (mapNode,code)=Map[a];int node=mapNode==2?directionNode:mapNode;string dev=$"/dev/input/event{node}";
                 await Run("-s",serial,"shell",$"sendevent {dev} 1 {code} 1 && {{ sendevent {dev} 0 0 0; r=$?; sendevent {dev} 1 {code} 0 && sendevent {dev} 0 0 0 && [ $r -eq 0 ]; }}");
             }
             ready=true;SetStatus(action is int j?Actions[j]+" sent":"USB ready",LedGreen);
@@ -461,10 +462,12 @@ internal sealed class Keypad : Form
         var firmware=(await Shell("getprop dji.prop.external_version")).Trim();
         if(firmware!="01.00.09.00" && firmware!="01.00.15.00" && firmware!="01.00.1500")
             throw new InvalidOperationException($"Unsupported firmware: {(firmware.Length == 0 ? "(not reported)" : firmware)}. Expected V01.00.0900 or V01.00.1500. No keypress sent.");
+        directionNode=firmware=="01.00.09.00"?2:3;
         if(!Regex.IsMatch(await Shell("id"),@"^uid=0\b"))throw new InvalidOperationException("An existing root ADB shell is required. Nothing was changed.");
         var map=(await Shell("cat /proc/bus/input/devices")).Replace("\r", "");
         bool Has(string name,string node)=>Regex.Split(map,@"\n\s*\n").Any(b=>Regex.IsMatch(b,$"(?m)^N: Name=\"{name}\"[ \\t]*$") && Regex.IsMatch(b,$@"(?m)^H: Handlers=[^\n]*\b{node}\b"));
         if(!Has("gpio_keys","event0")||!Has("ext_key","event2"))throw new InvalidOperationException("Input devices do not match the verified mapping. No keypress sent.");
+        if(directionNode==3 && !Has("omc_keys","event3"))throw new InvalidOperationException("Input devices do not match the verified mapping for firmware 1500 (omc_keys on event3 not found). No keypress sent.");
         return serial;
     }
     private async Task<string> Run(params string[] args)

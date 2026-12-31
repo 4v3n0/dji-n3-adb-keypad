@@ -31,3 +31,17 @@ sendevent DEV 1 CODE 1 && { sendevent DEV 0 0 0; r=$?; sendevent DEV 1 CODE 0 &&
 ```
 
 `__RC=0` means the press was delivered.
+
+## Firmware V01.00.1500 (experimental): directions use `omc_keys`
+
+Observed on one Goggles N3 on firmware `01.00.15.00` with TinkerGlass `v0.5.0-dev` installed. The device, root shell, `gpio_keys` on `event0`, `ext_key` on `event2` and SELinux `Permissive` all matched the 0900 setup, but the TinkerGlass menu ignored direction keys sent to `event2`.
+
+| Input | Device | Result on 1500 |
+|---|---|---|
+| Select (28), Back (158) | `gpio_keys`, `/dev/input/event0` | Worked in the stock menu and the TinkerGlass menu |
+| Directions | `ext_key`, `/dev/input/event2` | Worked in the stock menu; ignored by the TinkerGlass menu |
+| Directions | `omc_keys`, `/dev/input/event3` | Worked in both menus. Down (103) moved the TinkerGlass highlight down |
+
+The apps therefore send Up, Down, Left and Right to `event3` on firmware 1500 and to `event2` on firmware 0900, with the same key codes as in the table above. They never send a direction to both devices. On 1500 they also require `omc_keys` on `event3`.
+
+`tinkerglass_settings` held `event0` and `event3` open. This is an observation, not a documented interface, and it may change with a TinkerGlass update.

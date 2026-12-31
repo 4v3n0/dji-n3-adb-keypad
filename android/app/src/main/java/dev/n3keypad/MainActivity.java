@@ -57,6 +57,8 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
     /** Shared with the watch app: {@code mode} = "gestures" or "buttons". */
     static final String SETTINGS_PATH = "/n3/settings";
     private static final String ACTION_PERMISSION = "dev.n3keypad.USB_PERMISSION";
+    /** Input device for Up/Down/Left/Right: 2 = ext_key (firmware 0900), 3 = omc_keys (firmware 1500). */
+    private static volatile int directionNode = 2;
     static final int UP = 0, DOWN = 1, LEFT = 2, RIGHT = 3, SELECT = 4, BACK = 5;
     private static final String[] NAMES = {"Up", "Down", "Left", "Right", "Select", "Back"};
     // {input node, key code}, same mapping as the Windows app.
@@ -440,7 +442,8 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
         busy = true;
         setLed(AMBER, "Sending " + NAMES[action]);
         pad.setText(NAMES[action]);
-        String dev = "/dev/input/event" + MAP[action][0];
+        int inputNode = MAP[action][0] == 2 ? directionNode : MAP[action][0];
+        String dev = "/dev/input/event" + inputNode;
         int code = MAP[action][1];
         String command = "sendevent " + dev + " 1 " + code + " 1 && { sendevent " + dev + " 0 0 0; r=$?; "
             + "sendevent " + dev + " 1 " + code + " 0 && sendevent " + dev + " 0 0 0 && [ $r -eq 0 ]; }; echo __RC=$?";
@@ -469,11 +472,14 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
                 && !"01.00.1500".equals(firmware))
             throw new IOException("Unsupported firmware: " + (firmware.isEmpty() ? "(not reported)" : firmware)
                     + ". Expected V01.00.0900 or V01.00.1500. Nothing was sent.");
+        directionNode = "01.00.09.00".equals(firmware) ? 2 : 3;
         if (!s.shell("id").trim().startsWith("uid=0"))
             throw new IOException("A root ADB shell is required. Nothing was sent.");
         String map = s.shell("cat /proc/bus/input/devices").replace("\r", "");
         if (!hasInput(map, "gpio_keys", "event0") || !hasInput(map, "ext_key", "event2"))
             throw new IOException("Input devices do not match the verified mapping. Nothing was sent.");
+        if (directionNode == 3 && !hasInput(map, "omc_keys", "event3"))
+            throw new IOException("Input devices do not match the verified mapping for firmware 1500 (omc_keys on event3 not found). Nothing was sent.");
     }
 
     private static boolean hasInput(String map, String name, String node) {
