@@ -470,6 +470,7 @@ internal sealed class Keypad : Form
     private async Task<string> Run(params string[] args)
     {
         var info=new ProcessStartInfo(adb){UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Path.GetDirectoryName(adb)!,RedirectStandardOutput=true,RedirectStandardError=true};
+        OwnedAdb.Configure(info);
         foreach(var a in args)info.ArgumentList.Add(a);
         using var process=Process.Start(info)??throw new InvalidOperationException("Could not start embedded ADB.");
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -485,4 +486,88 @@ internal sealed class Keypad : Form
             throw new InvalidOperationException("ADB timed out. Reconnect the goggles and click Check USB.");
         }
     }
+}
+
+// ADB may spawn a background server. Keep every child in a kill-on-close
+// Windows job and never reuse the system-wide ADB endpoint.
+internal static class OwnedAdb
+{
+    private static readonly Lazy<string> SocketSpec = new(CreateSession);
+
+    internal static void Configure(ProcessStartInfo info)
+    {
+        info.Environment.Remove("ANDROID_ADB_SERVER_ADDRESS");
+        info.Environment.Remove("ANDROID_ADB_SERVER_PORT");
+        info.Environment["ADB_SERVER_SOCKET"] = SocketSpec.Value;
+    }
+
+    private static string CreateSession()
+    {
+        var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        string socket;
+        try
+        {
+            listener.Start();
+            int port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+            socket = "tcp:" + port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+        finally { listener.Stop(); }
+
+        IntPtr job = CreateJobObjectW(IntPtr.Zero, IntPtr.Zero);
+        if (job == IntPtr.Zero) throw JobError();
+        var limits = new ExtendedLimits { Basic = new BasicLimits { Flags = 0x2000 } };
+        if (!SetInformationJobObject(job, 9, ref limits, (uint)Marshal.SizeOf<ExtendedLimits>()) ||
+            !AssignProcessToJobObject(job, GetCurrentProcess()))
+        {
+            var error = JobError();
+            CloseHandle(job);
+            throw error;
+        }
+        // The handle is non-inheritable. Leave it open until Windows exits the
+        // keypad process; Windows then closes it and stops its ADB descendants.
+        return socket;
+    }
+
+    private static InvalidOperationException JobError() => new(
+        "Could not isolate the keypad's ADB processes. ADB was not started.",
+        new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()));
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BasicLimits
+    {
+        public long ProcessTime, JobTime;
+        public uint Flags;
+        public UIntPtr MinWorkingSet, MaxWorkingSet;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass, SchedulingClass;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IoCounters
+    {
+        public ulong Reads, Writes, Other, ReadBytes, WriteBytes, OtherBytes;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ExtendedLimits
+    {
+        public BasicLimits Basic;
+        public IoCounters Io;
+        public UIntPtr ProcessMemory, JobMemory, PeakProcessMemory, PeakJobMemory;
+    }
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    private static extern IntPtr CreateJobObjectW(IntPtr attributes, IntPtr name);
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetInformationJobObject(IntPtr job, int infoClass, ref ExtendedLimits limits, uint size);
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr handle);
 }
