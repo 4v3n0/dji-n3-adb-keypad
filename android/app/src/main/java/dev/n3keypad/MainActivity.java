@@ -126,7 +126,13 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
         if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(intent.getAction())) connect();
     }
 
+    private volatile boolean exitStarted;
+
     @Override protected void onDestroy() {
+        exitStarted = true;
+        ready = false;
+        ui.removeCallbacksAndMessages(null);
+        // Finish an in-flight key command before releasing USB.
         unregisterReceiver(usbEvents);
         setKeepAlive(false);
         watch.stop();
@@ -379,6 +385,7 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
 
     /** Sends a short status line back to the watch that made the request. */
     private void reply(String node, String status) {
+        if (exitStarted) return;
         if (node != null)
             Wearable.getMessageClient(getApplicationContext())
                 .sendMessage(node, STATUS_PATH, status.getBytes(StandardCharsets.UTF_8));
@@ -386,10 +393,12 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
 
     /** Finds the goggles, gets USB permission, opens ADB, and verifies the target. */
     private void connect() {
+        if (exitStarted) return;
         if (busy) return;
         busy = true;
         showState(AMBER, "Checking USB...", false);
         worker.execute(() -> {
+            if (exitStarted) return;
             try {
                 UsbDevice device = findDevice();
                 if (device == null) throw new IOException("No goggles found. Use a USB-C OTG adapter; a direct USB-C to USB-C cable does not work.");
@@ -424,6 +433,7 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
      * {@code swipe}: phone or watch gesture, so Invert applies; buttons always send their label.
      */
     private void press(int input, String node, boolean swipe) {
+        if (exitStarted) return;
         int action = swipe && invert && (input == UP || input == DOWN) ? (input == UP ? DOWN : UP) : input;
         AdbUsb session = adb;
         if (busy || session == null) return;
@@ -435,6 +445,7 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
         String command = "sendevent " + dev + " 1 " + code + " 1 && { sendevent " + dev + " 0 0 0; r=$?; "
             + "sendevent " + dev + " 1 " + code + " 0 && sendevent " + dev + " 0 0 0 && [ $r -eq 0 ]; }; echo __RC=$?";
         worker.execute(() -> {
+            if (exitStarted) return;
             try {
                 if (!session.shell(command).contains("__RC=0"))
                     throw new IOException(NAMES[action] + " was not accepted by the goggles.");
@@ -480,6 +491,7 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
     }
 
     private void requestPermission(UsbDevice device) {
+        if (exitStarted) return;
         Intent intent = new Intent(ACTION_PERMISSION).setPackage(getPackageName());
         int flags = Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0;
         usb.requestPermission(device, PendingIntent.getBroadcast(this, 0, intent, flags));
@@ -500,6 +512,7 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
     }
 
     private void showState(int color, String status, boolean nowReady) {
+        if (exitStarted) return;
         ready = nowReady;
         setKeepAlive(nowReady);
         setLed(color, status);
@@ -515,6 +528,7 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
 
     /** Runs KeypadService only while the goggles are ready, so the watch works in the background. */
     private void setKeepAlive(boolean on) {
+        if (on && exitStarted) return;
         if (on == keepAlive) return;
         keepAlive = on;
         Intent service = new Intent(this, KeypadService.class);
