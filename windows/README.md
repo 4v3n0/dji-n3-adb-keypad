@@ -22,7 +22,7 @@ Hotkeys are stored in `%LOCALAPPDATA%\DJI-N3-USB-Keypad\hotkeys.json`. Hotkey fi
 ## Requirements
 
 - Windows 10/11 x64.
-- Goggles N3 on firmware V01.00.0900 with an **authorized root ADB shell over USB** already working on this PC. The app does not install drivers or enable ADB/root.
+- Goggles N3 on firmware **V01.00.0900** (tested) or **V01.00.1500** (experimental; keypad controls not yet verified on hardware), with an **authorized root ADB shell over USB** already working on this PC. The app does not install drivers or enable ADB/root.
 
 ## Build
 

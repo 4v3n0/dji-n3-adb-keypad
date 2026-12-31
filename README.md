@@ -15,12 +15,12 @@ More platforms may follow. Each one lives in its own folder and follows the shar
 
 ## Requirements (all platforms)
 
-- DJI Goggles N3 on firmware **V01.00.0900**.
+- DJI Goggles N3 on firmware **V01.00.0900** (tested) or **V01.00.1500** (experimental; keypad controls not yet verified on hardware).
 - The goggles must **already expose a root ADB shell** over USB. These apps do not root, flash, or modify the goggles; they only send key events.
 
 ## Safety
 
-Every app checks the target before sending anything: device `e3t_zv300`, firmware `01.00.09.00`, a root shell, and the expected input devices. If anything differs, nothing is sent. See [`docs/input-mapping.md`](docs/input-mapping.md).
+Every app checks the target before sending key events: device `e3t_zv300`, an allowed firmware version, a root ADB shell, and the expected input devices. If any check fails, nothing is sent. See [`docs/input-mapping.md`](docs/input-mapping.md).
 
 ## Getting the apps
 

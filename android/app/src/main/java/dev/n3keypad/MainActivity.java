@@ -47,7 +47,7 @@ import java.util.concurrent.Executors;
 import java.util.regex.Pattern;
 
 /**
- * N3 Keypad for Android: a gesture pad or on-screen buttons for DJI Goggles N3 (firmware V01.00.0900)
+ * N3 Keypad for Android: a gesture pad or on-screen buttons for DJI Goggles N3 (firmware V01.00.0900 or V01.00.1500)
  * over USB ADB. Gestures: swipe = Up/Down/Left/Right, tap = Select, double tap = Back.
  * The goggles must already expose a root ADB shell. The watch companion sends the same
  * gestures over the Wear OS message API; this activity forwards them to the goggles.
@@ -450,9 +450,14 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
 
     /** Same safety checks as the Windows app: never send input to an unverified target. */
     private static void verify(AdbUsb s) throws IOException {
-        if (!"e3t_zv300".equals(s.shell("getprop ro.product.device").trim())
-                || !"01.00.09.00".equals(s.shell("getprop dji.prop.external_version").trim()))
-            throw new IOException("Expected DJI Goggles N3 on firmware V01.00.0900.");
+        if (!"e3t_zv300".equals(s.shell("getprop ro.product.device").trim()))
+            throw new IOException("Expected DJI Goggles N3 (e3t_zv300). Nothing was sent.");
+        String firmware = s.shell("getprop dji.prop.external_version").trim();
+        if (!"01.00.09.00".equals(firmware)
+                && !"01.00.15.00".equals(firmware)
+                && !"01.00.1500".equals(firmware))
+            throw new IOException("Unsupported firmware: " + (firmware.isEmpty() ? "(not reported)" : firmware)
+                    + ". Expected V01.00.0900 or V01.00.1500. Nothing was sent.");
         if (!s.shell("id").trim().startsWith("uid=0"))
             throw new IOException("A root ADB shell is required. Nothing was sent.");
         String map = s.shell("cat /proc/bus/input/devices").replace("\r", "");

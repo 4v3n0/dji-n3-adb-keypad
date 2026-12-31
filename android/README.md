@@ -2,7 +2,7 @@
 
 Unofficial phone remote for DJI Goggles N3. A gesture pad sends the same input events as the Windows app over a USB OTG connection: **swipe** up, down, left, or right to move, **tap** to select, and **double-tap** to go back. No PC, no internet, and no root on the phone.
 
-**Requirements:** Android 11+ phone with USB host (OTG) support, a **USB-C OTG adapter** (a direct USB-C to USB-C cable does not work), and a USB data cable. Goggles N3 on firmware **V01.00.0900** that already expose a **root ADB shell** over USB. The app does not root, flash, or change the goggles.
+**Requirements:** Android 11+ phone with USB host (OTG) support, a **USB-C OTG adapter** (a direct USB-C to USB-C cable does not work), and a USB data cable. Goggles N3 on firmware **V01.00.0900** (tested) or **V01.00.1500** (experimental; keypad controls not yet verified on hardware). The goggles must already expose a **root ADB shell** over USB. The app does not root, flash, or change the goggles.
 
 ## Build
 
@@ -88,7 +88,7 @@ Without the secrets, builds still work but use a throwaway key, so each one has 
 
 ## Safety checks
 
-Before enabling the pad, the app confirms the device is `e3t_zv300` on firmware `01.00.09.00`, that the shell is root, and that the input devices match the verified mapping. If anything differs, nothing is sent.
+Before enabling the pad, the app confirms the device is `e3t_zv300` on an allowed firmware version, that the shell is root, and that the input devices match the verified mapping. If anything differs, nothing is sent.
 
 ## Notes
 

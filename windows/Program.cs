@@ -456,8 +456,11 @@ internal sealed class Keypad : Form
         var serial=(await Run("-d","get-serialno")).Trim();
         if(!connected.Cast<Match>().Any(m=>m.Groups[1].Value==serial))throw new InvalidOperationException("ADB did not identify a ready USB device.");
         Task<string> Shell(string command)=>Run("-s",serial,"shell",command);
-        if((await Shell("getprop ro.product.device")).Trim()!="e3t_zv300" || (await Shell("getprop dji.prop.external_version")).Trim()!="01.00.09.00")
-            throw new InvalidOperationException("Expected DJI Goggles N3 firmware V01.00.0900.");
+        if((await Shell("getprop ro.product.device")).Trim()!="e3t_zv300")
+            throw new InvalidOperationException("Expected DJI Goggles N3 (e3t_zv300). No keypress sent.");
+        var firmware=(await Shell("getprop dji.prop.external_version")).Trim();
+        if(firmware!="01.00.09.00" && firmware!="01.00.15.00" && firmware!="01.00.1500")
+            throw new InvalidOperationException($"Unsupported firmware: {(firmware.Length == 0 ? "(not reported)" : firmware)}. Expected V01.00.0900 or V01.00.1500. No keypress sent.");
         if(!Regex.IsMatch(await Shell("id"),@"^uid=0\b"))throw new InvalidOperationException("An existing root ADB shell is required. Nothing was changed.");
         var map=(await Shell("cat /proc/bus/input/devices")).Replace("\r", "");
         bool Has(string name,string node)=>Regex.Split(map,@"\n\s*\n").Any(b=>Regex.IsMatch(b,$"(?m)^N: Name=\"{name}\"[ \\t]*$") && Regex.IsMatch(b,$@"(?m)^H: Handlers=[^\n]*\b{node}\b"));
